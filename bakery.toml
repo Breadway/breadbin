@@ -1,0 +1,11 @@
+name = "breadbin"
+description = "The files app for Bread OS, also as the file picker of other programs"
+binaries = ["breadbin"]
+system_deps = ["fontconfig", "libarchive", "glib2", "xdg-desktop-portal"]
+optional_system_deps = ["udisks2", "ffmpeg", "poppler"]
+bread_deps = []
+license_file = "LICENSE"
+desktop_file = "breadbin.desktop"
+
+[install]
+post_install = []
