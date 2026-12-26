@@ -4,6 +4,8 @@ mod app;
 mod drag;
 mod keys;
 mod look;
+mod pick;
+mod portal;
 mod show;
 mod talk;
 mod thumbs;
@@ -26,17 +28,25 @@ fn main() {
             println!("{USAGE}");
             Ok(())
         }
+        ["--portal"] => portal::serve().map_err(|e| e.to_string()),
+        ["--pick"] => choose(),
         ["msg", request] => message(request, None),
         ["msg", "--window", window, request] => message(request, Some(window)),
         // A folder can be called msg as well.
         ["msg", ..] if args.len() > 1 => Err(USAGE.into()),
-        [] | [_] => app::run(args.into_iter().next()).map_err(|e| e.to_string()),
+        [] | [_] => app::run(args.into_iter().next(), None).map_err(|e| e.to_string()),
         _ => Err(USAGE.into()),
     };
     if let Err(error) = result {
         eprintln!("breadbin: {error}");
         std::process::exit(1);
     }
+}
+
+/// Only started by the portal. What was chosen is printed, or nothing.
+fn choose() -> Result<(), String> {
+    let pick = serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
+    app::run(None, Some(pick)).map_err(|e| e.to_string())
 }
 
 fn message(request: &str, window: Option<&str>) -> Result<(), String> {

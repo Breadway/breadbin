@@ -11,6 +11,7 @@ pub mod disk;
 pub mod erase;
 pub mod folder;
 pub mod names;
+pub mod pattern;
 pub mod programs;
 pub mod transfer;
 pub mod trash;

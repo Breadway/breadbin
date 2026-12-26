@@ -79,9 +79,17 @@ fn numbered(name: &OsStr, folder: bool, n: u32) -> OsString {
 /// A path like `wanted` that nothing has yet. It can be taken by the time it
 /// is used, so using it must still fail if it is.
 pub fn free(wanted: &Path, folder: bool) -> io::Result<PathBuf> {
+    free_beside(wanted, folder, &[])
+}
+
+/// The same, and none of those that are about to be made.
+pub fn free_beside(wanted: &Path, folder: bool, others: &[PathBuf]) -> io::Result<PathBuf> {
     let name = wanted.file_name().unwrap_or_default();
     for n in 2..100_000 {
         let path = wanted.with_file_name(numbered(name, folder, n));
+        if others.contains(&path) {
+            continue;
+        }
         match path.symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(path),
             Err(e) => return Err(e),

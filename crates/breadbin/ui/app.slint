@@ -51,6 +51,7 @@ export global Act {
     callback over(int, string);
     // Where the menu goes, and what is under it, or -1.
     callback menu(int, length, length);
+    callback menu-at(length, length);
     callback choose(string);
     callback key(string, bool, bool, bool) -> bool;
     callback sort(string);
@@ -63,6 +64,9 @@ export global Act {
     callback typed(string);
     callback answer(string, string, bool);
     callback cancel;
+    // For another program: this name, or what is selected.
+    callback accept;
+    callback named(string);
 }
 
 component Spot inherits TouchArea {
@@ -355,6 +359,15 @@ export component Files inherits Window {
     in property <length> menu-x;
     in property <length> menu-y;
 
+    in property <bool> picking;
+    in property <string> accept-text;
+    in property <bool> ready;
+    in property <bool> saving;
+    in-out property <string> save-name;
+    in property <int> save-stem;
+    // The filter, and whatever else can be chosen.
+    in property <[Choice]> extras;
+
     in property <bool> asking;
     in property <string> ask-title;
     in property <string> ask-text;
@@ -391,6 +404,9 @@ export component Files inherits Window {
     preferred-height: 660px;
     min-width: 360px;
     min-height: 240px;
+    // Desktops let a window float that does not want all of the screen.
+    max-width: picking ? 1240px : 100000px;
+    max-height: picking ? 780px : 100000px;
     forward-focus: keys;
 
     keys := FocusScope {
@@ -540,6 +556,28 @@ export component Files inherits Window {
                     }
                 }
                 if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; }
+            }
+            if root.picking: HorizontalLayout {
+                height: 50px;
+                padding: Theme.space-base;
+                spacing: Theme.space-base;
+                for choice in root.extras: Button {
+                    icon: choice.icon;
+                    text: choice.text;
+                    clicked => { Act.menu-at(self.absolute-position.x, self.absolute-position.y); Act.run(choice.id); }
+                }
+                if root.saving: Field {
+                    horizontal-stretch: 1;
+                    placeholder: "Name";
+                    text <=> root.save-name;
+                    init => { self.take-focus(); self.select(root.save-stem); }
+                    edited(text) => { Act.named(text); }
+                    accepted => { Act.accept(); }
+                    cancelled => { Act.run("dismiss"); }
+                }
+                if !root.saving: Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel"; clicked => { Act.run("dismiss"); } }
+                Button { text: root.accept-text; primary: true; enabled: root.ready; clicked => { Act.accept(); } }
             }
             if root.job != "": HorizontalLayout {
                 height: 46px;

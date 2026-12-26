@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File manager
+Comment=Look through and arrange your files
+Exec=breadbin %u
+Icon=system-file-manager
+Terminal=false
+StartupNotify=true
+StartupWMClass=breadbin
+Categories=System;FileTools;FileManager;
+Keywords=folder;manager;explore;disk;trash;
+MimeType=inode/directory;

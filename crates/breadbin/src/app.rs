@@ -35,7 +35,9 @@ use crate::{
     Act, Choice, Column, Files, Place, Row, Theme,
     drag::{Drags, Moved},
     keys::{self, Press},
-    look, show, talk,
+    look,
+    pick::{self, Pick},
+    show, talk,
     thumbs::{self, Thumbs},
     watch::Watch,
     work::{self, Job, Question, Reply, Running, Said},
@@ -90,6 +92,8 @@ struct Shown {
 enum Asked {
     Rename(PathBuf),
     NewFolder(PathBuf),
+    /// Save over this, for another program.
+    Over(PathBuf),
     Compress(Vec<PathBuf>, PathBuf),
     Erase(Job),
     Work(bool),
@@ -156,6 +160,8 @@ struct App {
     programs: std::sync::Arc<std::sync::OnceLock<Programs>>,
     /// The programs in the menu, and what they would open.
     openers: (Vec<Program>, Vec<PathBuf>),
+    /// What another program waits for, if this window is for that.
+    pick: Option<Pick>,
     /// Dropped, while the menu asks what to do with it.
     dropped: Option<(Vec<PathBuf>, PathBuf)>,
 }
@@ -265,7 +271,24 @@ fn find(at: &Path, words: &str, hidden: bool, go_on: &dyn Fn() -> bool) -> Vec<S
     paths.into_iter().filter_map(shown).collect()
 }
 
-pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+/// What a window for another program can do. It is no place to delete things.
+const PICKING: [Do; 12] = [
+    Do::Back,
+    Do::Forward,
+    Do::Up,
+    Do::Refresh,
+    Do::Open,
+    Do::NewFolder,
+    Do::SelectAll,
+    Do::Search,
+    Do::Path,
+    Do::View,
+    Do::Hidden,
+    Do::Properties,
+];
+
+/// Open a window, or one that chooses something for another program.
+pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn std::error::Error>> {
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into());
@@ -275,10 +298,25 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
             let path = uri.unwrap_or_else(|| PathBuf::from(&folder));
             std::path::absolute(&path)?
         }
+        None if pick.is_some() => {
+            let asked = pick
+                .as_ref()
+                .and_then(|p| names::from_uri(p.folder.as_ref()?));
+            let known = asked.into_iter().chain(pick::last_folder());
+            known
+                .into_iter()
+                .find(|f| f.is_dir())
+                .unwrap_or_else(|| home.clone())
+        }
         None => home.clone(),
     };
     let window = Files::new()?;
-    let _ = slint::set_xdg_app_id("breadbin");
+    let id = if pick.is_some() {
+        "breadbin-picker"
+    } else {
+        "breadbin"
+    };
+    let _ = slint::set_xdg_app_id(id);
     let rows = Rc::new(VecModel::default());
     window.set_rows(ModelRc::from(rows.clone()));
     let watch = Watch::new(|| later(App::changed));
@@ -325,6 +363,7 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         dragged: Vec::new(),
         over: (None, String::new()),
         mouse: (0.0, 0.0),
+        pick,
         dropped: None,
         thumbs: Thumbs::new(|path, made| {
             // Made into a picture for the window there, since that is not shared.
@@ -340,10 +379,12 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     if !app.knead {
         look::from_wallpaper(&app.window);
     }
-    let answer =
-        |request| talk::reply_to(|to| later(move |app| drop(to.send(app.asked_for(&request)))));
-    if let Err(error) = talk::listen(answer) {
-        eprintln!("breadbin: no socket for scripts: {error}");
+    if app.pick.is_none() {
+        let answer =
+            |request| talk::reply_to(|to| later(move |app| drop(to.send(app.asked_for(&request)))));
+        if let Err(error) = talk::listen(answer) {
+            eprintln!("breadbin: no socket for scripts: {error}");
+        }
     }
     app.tabs.push(app.as_tab());
     // Watched even before there is a file in it.
@@ -364,6 +405,7 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     }
     app.read_config();
     app.dress();
+    app.fill_pick(true);
     // A file opens the folder it is in.
     if start.is_dir() || !start.exists() {
         app.go(Location::Folder(start), false);
@@ -450,6 +492,14 @@ fn connect(window: &Files) {
         });
     });
     act.on_menu(|index, x, y| with(|app| app.menu(index, x, y)));
+    act.on_menu_at(|x, y| {
+        with(|app| {
+            app.window.set_menu_x(x);
+            app.window.set_menu_y(y);
+        });
+    });
+    act.on_accept(|| with(App::accept));
+    act.on_named(|_| with(|app| app.fill_pick(false)));
     act.on_key(|text, ctrl, alt, shift| {
         let mut used = false;
         with(|app| used = app.key(&text, ctrl, alt, shift));
@@ -614,7 +664,7 @@ impl App {
     fn fill_tools(&self) {
         let choices = |acts: &[Do]| {
             // The path is always in the middle.
-            let acts = acts.iter().filter(|a| **a != Do::Path);
+            let acts = acts.iter().filter(|a| **a != Do::Path && self.may(**a));
             let choices = acts.map(|act| {
                 let (id, icon, text) = show::act(*act);
                 let enabled = match act {
@@ -676,6 +726,7 @@ impl App {
         for item in &self.config.sidebar.items {
             match item.as_str() {
                 "home" => add("Home".into(), "folder", &self.home),
+                "trash" if self.pick.is_some() => {}
                 "trash" => add("Trash".into(), "x", Path::new(TRASH)),
                 "disks" => {
                     let away = ["/run/media", "/media", "/mnt"];
@@ -757,12 +808,13 @@ impl App {
                 (name.to_string_lossy(), path.to_string_lossy())
             }
         };
-        self.window.set_folder_title(title.as_ref().into());
+        let title = self.pick.as_ref().map_or(title.as_ref(), |p| &p.title);
+        self.window.set_folder_title(title.into());
         self.window.set_path(path.as_ref().into());
         self.dress();
         self.fill_tabs();
         self.read();
-        if moved {
+        if moved && self.pick.is_none() {
             talk::tell("opened", self.place());
         }
     }
@@ -858,7 +910,13 @@ impl App {
         let hidden = self.here().hidden || self.at == Location::Trash;
         let fits = |s: &Shown| {
             let name = || s.entry.name.to_string_lossy().to_lowercase();
-            (hidden || !s.entry.hidden) && (self.find.is_empty() || name().contains(&self.find))
+            let wanted = self.pick.as_ref().is_none_or(|p| {
+                let all = || self.programs.get_or_init(Programs::new);
+                s.entry.folder || !p.folders_only() && p.wants(Path::new(&s.entry.name), all())
+            });
+            (hidden || !s.entry.hidden)
+                && wanted
+                && (self.find.is_empty() || name().contains(&self.find))
         };
         let all = self.all.iter().enumerate();
         self.seen = all.filter(|(_, s)| fits(s)).map(|(i, _)| i).collect();
@@ -973,6 +1031,7 @@ impl App {
 
     fn tell(&self) {
         let w = &self.window;
+        w.set_ready(self.is_ready());
         let empty = match (&self.at, self.find.is_empty()) {
             (Location::Found(..), _) if self.reading => "Searching\u{2026}",
             _ if self.reading => "",
@@ -980,6 +1039,7 @@ impl App {
             (_, false) => "Nothing here has that in its name.",
             (Location::Trash, _) => "The trash is empty.",
             (Location::Found(..), _) => "Nothing was found.",
+            _ if !self.all.is_empty() && self.pick.is_some() => "Nothing here is of that kind.",
             _ if !self.all.is_empty() => "Everything in here is hidden.",
             _ => "This folder is empty.",
         };
@@ -1286,6 +1346,8 @@ impl App {
     }
 
     fn pick(&mut self, index: usize, add: bool, range: bool) {
+        let one = self.pick.as_ref().is_some_and(|p| !p.many);
+        let (add, range) = (add && !one, range && !one);
         let Some(path) = self.get(index).map(|s| s.path.clone().into_os_string()) else {
             return;
         };
@@ -1305,6 +1367,12 @@ impl App {
         }
         self.current = Some(index);
         self.mark();
+        let name = self.get(index).filter(|s| !s.entry.folder);
+        let name = name.map(|s| s.entry.name.to_string_lossy().into_owned());
+        if let (true, Some(name)) = (self.window.get_saving(), name) {
+            self.window.set_save_name(name.into());
+            self.tell();
+        }
     }
 
     fn clear(&mut self) {
@@ -1364,6 +1432,8 @@ impl App {
                     self.window.set_menu_open(false);
                 } else if self.window.get_finding() {
                     self.stop_typing();
+                } else if self.pick.is_some() && self.selected.is_empty() {
+                    self.dismiss();
                 } else {
                     self.clear();
                 }
@@ -1439,7 +1509,12 @@ impl App {
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 _ => true,
             };
-            let usual = self.config.menu.entries.iter().filter(|a| fits(a));
+            let usual = self
+                .config
+                .menu
+                .entries
+                .iter()
+                .filter(|a| fits(a) && self.may(**a));
             entries.extend(usual.map(|act| {
                 let (id, icon, text) = show::act(*act);
                 Choice {
@@ -1454,7 +1529,8 @@ impl App {
                         .iter()
                         .any(|e| e.to_lowercase() == s.entry.ending())
                 };
-                if some && (own.endings.is_empty() || chosen.iter().all(is)) {
+                if some && self.pick.is_none() && (own.endings.is_empty() || chosen.iter().all(is))
+                {
                     entries.push(Choice {
                         icon: "bolt".into(),
                         ..choice(&format!("own:{n}"), &own.name)
@@ -1516,6 +1592,8 @@ impl App {
                 }
             }
             ("own", n) => self.run_own(n.parse().unwrap_or(usize::MAX)),
+            ("dismiss", _) => self.dismiss(),
+            ("extra", n) => self.choose_extra(n),
             ("stop", _) => {
                 if let Some((running, _)) = &self.running {
                     running.cancel();
@@ -1525,7 +1603,14 @@ impl App {
         }
     }
 
+    fn may(&self, act: Do) -> bool {
+        self.pick.is_none() || PICKING.contains(&act)
+    }
+
     fn act(&mut self, act: Do) {
+        if !self.may(act) {
+            return;
+        }
         match act {
             Do::Back => {
                 if let Some(to) = self.back.pop() {
@@ -1645,6 +1730,7 @@ impl App {
                     self.queue(Job::Undo(steps));
                 }
             }
+            Do::SelectAll if self.pick.as_ref().is_some_and(|p| !p.many) => {}
             Do::SelectAll => {
                 let all = self.seen.iter().map(|i| self.all[*i].path.clone().into());
                 self.selected = all.collect();
@@ -1707,6 +1793,9 @@ impl App {
         {
             let to = Location::Folder(one.path.clone());
             return self.go(to, true);
+        }
+        if self.pick.is_some() {
+            return self.accept();
         }
         let files = chosen.iter().filter(|s| !s.entry.folder);
         let files: Vec<OsString> = files.map(|s| s.path.clone().into()).collect();
@@ -1907,9 +1996,231 @@ impl App {
         self.fill();
     }
 
+    // For another program
+
+    /// What the buttons below the list say.
+    fn fill_pick(&mut self, first: bool) {
+        let Some(pick) = &self.pick else {
+            return;
+        };
+        let w = &self.window;
+        if first {
+            w.set_picking(true);
+            w.set_accept_text(pick.accept.as_str().into());
+            w.set_saving(pick.kind == pick::Kind::Save);
+            let stem = Path::new(&pick.name).file_stem().map_or(0, OsStr::len);
+            w.set_save_stem(stem as i32);
+            w.set_save_name(pick.name.as_str().into());
+        }
+        let mut all = Vec::new();
+        if let Some(filter) = pick.filter.and_then(|n| pick.filters.get(n)) {
+            all.push(Choice {
+                icon: "tray".into(),
+                ..choice("extra:filter", &filter.name)
+            });
+        }
+        for (n, extra) in pick.extras.iter().enumerate() {
+            let (icon, text) = if extra.options.is_empty() {
+                let icon = if extra.chosen == "true" {
+                    "check"
+                } else {
+                    "box"
+                };
+                (icon, extra.label.clone())
+            } else {
+                let chosen = extra.options.iter().find(|(id, _)| *id == extra.chosen);
+                let chosen = chosen.map_or("", |(_, label)| label);
+                ("panel", format!("{}: {chosen}", extra.label))
+            };
+            all.push(Choice {
+                icon: icon.into(),
+                ..choice(&format!("extra:{n}"), &text)
+            });
+        }
+        w.set_extras(list(all));
+        self.tell();
+    }
+
+    /// `filter`, `filter.2`, `0` or `0.1`: show what there is, or take one.
+    fn choose_extra(&mut self, what: &str) {
+        let (which, option) = what
+            .split_once('.')
+            .map_or((what, None), |(a, b)| (a, b.parse::<usize>().ok()));
+        let Some(pick) = &mut self.pick else {
+            return;
+        };
+        let options: Vec<String> = if which == "filter" {
+            if let Some(n) = option {
+                pick.filter = Some(n);
+            }
+            pick.filters.iter().map(|f| f.name.clone()).collect()
+        } else {
+            let extra = which
+                .parse()
+                .ok()
+                .and_then(|n: usize| pick.extras.get_mut(n));
+            let Some(extra) = extra else {
+                return;
+            };
+            if extra.options.is_empty() {
+                let on = extra.chosen == "true";
+                extra.chosen = (!on).to_string();
+                return self.fill_pick(false);
+            }
+            if let Some((id, _)) = option.and_then(|n| extra.options.get(n)) {
+                extra.chosen.clone_from(id);
+            }
+            extra
+                .options
+                .iter()
+                .map(|(_, label)| label.clone())
+                .collect()
+        };
+        if option.is_some() {
+            self.fill_pick(false);
+            return self.fill();
+        }
+        let entries = options
+            .iter()
+            .enumerate()
+            .map(|(n, text)| choice(&format!("extra:{which}.{n}"), text));
+        self.window.set_menu(list(entries.collect()));
+        self.window.set_menu_open(true);
+    }
+
+    fn is_ready(&self) -> bool {
+        let Some(pick) = &self.pick else {
+            return false;
+        };
+        match pick.kind {
+            pick::Kind::Save => !self.window.get_save_name().is_empty(),
+            pick::Kind::Open => !self.selected.is_empty(),
+            pick::Kind::Folder | pick::Kind::SaveAll => true,
+        }
+    }
+
+    fn accept(&mut self) {
+        let Some(pick) = &self.pick else {
+            return;
+        };
+        let (kind, names) = (pick.kind, pick.names.clone());
+        let chosen: Vec<_> = self
+            .chosen()
+            .iter()
+            .map(|s| (s.path.clone(), s.entry.folder))
+            .collect();
+        let here = match &self.at {
+            Location::Folder(at) | Location::Found(at, _) => at.clone(),
+            Location::Trash => return,
+        };
+        match kind {
+            pick::Kind::Open => match chosen.as_slice() {
+                [] => {}
+                [(folder, true)] => self.go(Location::Folder(folder.clone()), true),
+                all => {
+                    let files = all.iter().filter(|(_, folder)| !folder);
+                    let files: Vec<_> = files.map(|(p, _)| p.clone()).collect();
+                    self.chosen_for(&files);
+                }
+            },
+            pick::Kind::Folder if chosen.is_empty() => self.chosen_for(&[here]),
+            pick::Kind::Folder => {
+                let all: Vec<_> = chosen.into_iter().map(|(p, _)| p).collect();
+                self.chosen_for(&all);
+            }
+            pick::Kind::SaveAll => {
+                let into = chosen.first().map_or(here, |(p, _)| p.clone());
+                if !self.can_write(&into) {
+                    return;
+                }
+                let mut all: Vec<PathBuf> = Vec::new();
+                for name in names {
+                    let mut to = into.join(name);
+                    if to.symlink_metadata().is_ok() || all.contains(&to) {
+                        to = match names::free_beside(&to, false, &all) {
+                            Ok(free) => free,
+                            Err(error) => return self.fail(&work::reason(&error)),
+                        };
+                    }
+                    all.push(to);
+                }
+                self.chosen_for(&all);
+            }
+            pick::Kind::Save => self.save_as(&here),
+        }
+    }
+
+    fn can_write(&mut self, folder: &Path) -> bool {
+        let can = rustix::fs::access(folder, rustix::fs::Access::WRITE_OK);
+        if let Err(error) = can {
+            self.fail(&work::reason(&error.into()));
+        }
+        can.is_ok()
+    }
+
+    fn save_as(&mut self, here: &Path) {
+        let written = self.window.get_save_name();
+        // A path is fine too, and a folder is gone to.
+        let to = match written.strip_prefix("~/") {
+            Some(rest) => self.home.join(rest),
+            None => here.join(written.as_str()),
+        };
+        if written.is_empty() {
+            return;
+        }
+        if to.is_dir() {
+            self.window.set_save_name("".into());
+            return self.go(Location::Folder(to), true);
+        }
+        let name = to.file_name().unwrap_or_default().to_owned();
+        if let Err(error) = names::check(&name) {
+            return self.fail(&work::reason(&error));
+        }
+        let folder = to.parent().unwrap_or(here).to_owned();
+        if !folder.is_dir() {
+            return self.fail("There is no such folder");
+        }
+        if to.symlink_metadata().is_ok() {
+            let title = format!(
+                "\u{201c}{}\u{201d} is already there",
+                name.to_string_lossy()
+            );
+            let text = "Saving will write over it. The program does that itself, so it does not go to the trash.";
+            let choices = vec![primary("", "Keep it"), alarm("ok", "Write over it")];
+            return self.ask(Asked::Over(to), &title, text, None, false, choices);
+        }
+        if self.can_write(&folder) {
+            self.chosen_for(&[to]);
+        }
+    }
+
+    /// Say what was chosen, and close.
+    fn chosen_for(&mut self, paths: &[PathBuf]) {
+        let (Some(pick), Some(first)) = (&self.pick, paths.first()) else {
+            return;
+        };
+        let folder = match pick.kind {
+            pick::Kind::Folder => first,
+            _ => first.parent().unwrap_or(first),
+        };
+        let _ = pick::remember(folder);
+        let answer = pick.answer(paths.iter().map(|p| names::to_uri(p)).collect());
+        if let Ok(text) = serde_json::to_string(&answer) {
+            println!("{text}");
+        }
+        self.dismiss();
+    }
+
+    fn dismiss(&self) {
+        let _ = slint::quit_event_loop();
+    }
+
     // Dragging
 
     fn drag(&mut self, index: i32) {
+        if self.pick.is_some() {
+            return;
+        }
         let Ok(index) = usize::try_from(index) else {
             return;
         };
@@ -1980,6 +2291,15 @@ impl App {
     }
 
     fn dropped_on(&mut self, from: Vec<PathBuf>, into: Location) {
+        if self.pick.is_some() {
+            // The quickest way to say which one.
+            if let Some(first) = from.first().filter(|p| p.exists()) {
+                self.wanted = first.file_name().map(Into::into);
+                let folder = first.parent().unwrap_or(first).to_owned();
+                self.go(Location::Folder(folder), true);
+            }
+            return;
+        }
         let ours = !from.is_empty() && from == self.dragged;
         self.dragged.clear();
         let into = match into {
@@ -2246,6 +2566,7 @@ impl App {
             }
             _ if id != "ok" => return,
             Asked::Close => return,
+            Asked::Over(path) => return self.chosen_for(&[path]),
             Asked::Erase(job) => return self.queue(job),
             Asked::Rename(path) => {
                 // Unchanged, or it had letters that cannot be shown.
