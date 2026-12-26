@@ -56,6 +56,10 @@ export global Act {
     callback sort(string);
     callback width(string, length);
     callback find(string);
+    // Look below this folder as well.
+    callback deeper(string);
+    callback tab(int);
+    callback close-tab(int);
     callback typed(string);
     callback answer(string, string, bool);
     callback cancel;
@@ -182,7 +186,8 @@ component Toolbar inherits HorizontalLayout {
     in property <bool> finding;
     in property <string> found;
     callback done;
-    public function find-focus() { finder.take-focus(); }
+    // What was typed the last time is not wanted again.
+    public function find-focus() { finder.text = ""; finder.take-focus(); }
     height: 50px;
     padding: Theme.space-base;
     spacing: Theme.space-tight;
@@ -213,10 +218,10 @@ component Toolbar inherits HorizontalLayout {
         }
         finder := Field {
             visible: root.finding;
-            placeholder: "Search in this folder";
+            placeholder: "Search here, or press Enter to look in the folders below too";
             text: root.found;
             edited(text) => { Act.find(text); }
-            accepted => { root.done(); }
+            accepted(text) => { Act.deeper(text); root.done(); }
             cancelled => { Act.cancel(); root.done(); }
         }
     }
@@ -330,6 +335,8 @@ export component Files inherits Window {
     in property <string> toolbar: "top";
     in property <string> sidebar: "left";
     in property <length> sidebar-width: 200px;
+    in property <[string]> tabs;
+    in property <int> tab;
     in property <bool> grid;
     in property <bool> single;
     in property <length> icon-size: 64px;
@@ -403,6 +410,46 @@ export component Files inherits Window {
                 if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; }
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    if root.tabs.length > 1: HorizontalLayout {
+                        height: 36px;
+                        padding-left: Theme.space-base;
+                        padding-right: Theme.space-base;
+                        padding-bottom: Theme.space-tight;
+                        spacing: Theme.space-tight;
+                        for title[i] in root.tabs: Rectangle {
+                            max-width: 220px;
+                            horizontal-stretch: 1;
+                            border-radius: Theme.radius-control;
+                            background: i == root.tab ? Theme.raise2 : over.has-hover ? Theme.raise : transparent;
+                            accessible-role: AccessibleRole.tab;
+                            accessible-label: title;
+                            accessible-item-selected: i == root.tab;
+                            accessible-action-default => { Act.tab(i); }
+                            over := TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down) {
+                                        if (event.button == PointerEventButton.middle) { Act.close-tab(i); } else { Act.tab(i); }
+                                    }
+                                }
+                            }
+                            Words {
+                                x: Theme.space-large;
+                                width: parent.width - 40px;
+                                text: title;
+                                overflow: elide;
+                                color: i == root.tab ? Theme.fg : Theme.mute;
+                            }
+                            TouchArea {
+                                x: parent.width - 30px;
+                                width: 30px;
+                                mouse-cursor: pointer;
+                                clicked => { Act.close-tab(i); }
+                                Glyph { name: "x"; size: 12px; tint: Theme.mute; }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 0; }
+                    }
                     if !root.grid: Rectangle {
                         height: 30px;
                         HorizontalLayout {

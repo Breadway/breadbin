@@ -4,9 +4,8 @@ The files app for Bread OS. In menus it is simply called Files.
 
 **Status: an early version.** It lists folders, copies, moves, renames, trashes
 and undoes. BOS ships Nautilus, and keeps it until breadbin can be trusted with
-real files. Not there yet: tabs, searching
-below a folder, a socket, and events for breadd. Archives need `bsdtar`, and
-pictures of videos and PDFs need `ffmpeg` and `pdftoppm`.
+real files. Archives need `bsdtar`, and pictures
+of videos and PDFs need `ffmpeg` and `pdftoppm`.
 
 ## Why
 
@@ -70,6 +69,42 @@ endings = ["png", "jpg"]
 [folder."~/Downloads"]
 sort = { by = "modified", descending = true }
 ```
+
+A menu entry can have `tell = "word"` in place of `run`. breadd then gets the
+event `bread.bin.action.word` with the `paths`, for a Lua module to act on.
+
+### Scripts
+
+`breadbin msg` asks the newest open window, or `--window PID`, in JSON:
+
+```sh
+breadbin msg '{"request":"state"}'
+breadbin msg '{"request":"go","path":"~/Downloads","tab":true}'
+breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
+```
+
+| Request | With |
+|---|---|
+| `state`, `list` | |
+| `go` | `path`, or `trash:`, and `tab` |
+| `search` | `text`, looks in the folders below too |
+| `select` | `paths` |
+| `do` | `action`, by its name in the config file |
+| `copy`, `move` | `from`, `into` |
+| `trash` | `paths` |
+| `extract` | `paths`, `into` |
+| `compress` | `paths`, `to` |
+| `rename` | `path`, `name` |
+| `new_folder` | `path` |
+| `answer` | `answer`, one of those in `state`, and `text` or `all` |
+| `subscribe` | prints events as they happen |
+
+There is no request to delete for good, other than the one that asks. The
+socket is in `$XDG_RUNTIME_DIR/breadbin/`, for its owner only.
+
+The events are `bread.bin.` and `opened`, `copied`, `moved`, `trashed`,
+`erased`, `restored`, `extracted`, `compressed`, `undone` or `action.<word>`.
+breadd gets them too, once it knows breadbin.
 
 ### First version
 

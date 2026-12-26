@@ -5,20 +5,46 @@ mod drag;
 mod keys;
 mod look;
 mod show;
+mod talk;
 mod thumbs;
 mod watch;
 mod work;
 
 slint::include_modules!();
 
+const USAGE: &str = "Usage:
+  breadbin [FOLDER]                     open a window
+  breadbin msg [--window PID] REQUEST   ask an open window, in JSON
+See the README for requests, such as {\"request\":\"state\"}.";
+
 fn main() {
-    let folder = std::env::args_os().nth(1);
-    if folder.as_ref().is_some_and(|f| f == "--help" || f == "-h") {
-        println!("Usage: breadbin [FOLDER]");
-        return;
-    }
-    if let Err(error) = app::run(folder) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let text: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+    let words: Vec<&str> = text.iter().map(AsRef::as_ref).collect();
+    let result = match words.as_slice() {
+        ["--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        ["msg", request] => message(request, None),
+        ["msg", "--window", window, request] => message(request, Some(window)),
+        // A folder can be called msg as well.
+        ["msg", ..] if args.len() > 1 => Err(USAGE.into()),
+        [] | [_] => app::run(args.into_iter().next()).map_err(|e| e.to_string()),
+        _ => Err(USAGE.into()),
+    };
+    if let Err(error) = result {
         eprintln!("breadbin: {error}");
         std::process::exit(1);
+    }
+}
+
+fn message(request: &str, window: Option<&str>) -> Result<(), String> {
+    let reply = talk::ask(request, window)?;
+    println!("{reply}");
+    if reply["ok"] == true {
+        Ok(())
+    } else {
+        Err(reply["error"].as_str().unwrap_or("it did not work").into())
     }
 }

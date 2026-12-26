@@ -69,6 +69,7 @@ pub enum Act {
     OpenWith,
     NewTab,
     CloseTab,
+    NextTab,
     NewFolder,
     Cut,
     Copy,
@@ -128,7 +129,10 @@ pub struct Menu {
 pub struct Own {
     pub name: String,
     /// The program and its arguments. `{}` is each thing that is selected.
+    #[serde(default)]
     pub run: Vec<String>,
+    /// Or an event for breadd, `bread.bin.action.` and this, with the paths.
+    pub tell: Option<String>,
     /// Endings it is for, such as `png`. All of them if there are none.
     #[serde(default)]
     pub endings: Vec<String>,
@@ -211,8 +215,8 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, OpenWith, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract, Compress,
-                Terminal, CopyPath, Properties,
+                Open, NewTab, OpenWith, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract,
+                Compress, Terminal, CopyPath, Properties,
             ],
             most: 8,
         }
@@ -241,7 +245,7 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 19] = [
+const KEYS: [(Act, &str); 20] = [
     (Act::Back, "Alt+Left"),
     (Act::Forward, "Alt+Right"),
     (Act::Up, "Alt+Up"),
@@ -249,6 +253,7 @@ const KEYS: [(Act, &str); 19] = [
     (Act::Open, "Return"),
     (Act::NewTab, "Ctrl+T"),
     (Act::CloseTab, "Ctrl+W"),
+    (Act::NextTab, "Ctrl+Tab"),
     (Act::NewFolder, "Ctrl+Shift+N"),
     (Act::Cut, "Ctrl+X"),
     (Act::Copy, "Ctrl+C"),
@@ -304,8 +309,24 @@ impl Config {
         if matches!(self.sidebar.place, Place::Top | Place::Bottom) {
             return Err("sidebar: place must be left, right or hidden".into());
         }
-        if let Some(own) = self.actions.iter().find(|a| a.run.is_empty()) {
-            return Err(format!("action {:?}: run has no program", own.name));
+        for own in &self.actions {
+            let plain = |t: &String| {
+                let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                !t.is_empty() && t.chars().all(letter)
+            };
+            match (&own.tell, own.run.is_empty()) {
+                (None, true) => return Err(format!("action {:?}: run has no program", own.name)),
+                (Some(_), false) => {
+                    return Err(format!("action {:?}: use run or tell, not both", own.name));
+                }
+                (Some(tell), true) if !plain(tell) => {
+                    return Err(format!(
+                        "action {:?}: tell must be one plain word",
+                        own.name
+                    ));
+                }
+                _ => {}
+            }
         }
         let mut taken = BTreeMap::new();
         for (act, key) in self.all_keys() {
@@ -464,6 +485,7 @@ sort = { by = "size" }
             ("[menu]\nentries = [\"explode\"]", "explode"),
             ("[keys]\nup = [\"ctrl+c\"]", "ctrl+c"),
             ("[[action]]\nname = \"x\"\nrun = []", "\"x\""),
+            ("[[action]]\nname = \"x\"\ntell = \"a.b\"", "plain"),
         ] {
             let error = Config::parse(text).unwrap_err();
             assert!(error.contains(why), "{text}: {error}");
