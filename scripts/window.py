@@ -22,6 +22,7 @@ KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 1
 smoke.KEYS = KEYS
 TOP = HOME + "/files"
 CONFIG = HOME + "/.config/breadbin/config.toml"
+STICK = HOME + "/run/Stick"
 there = lambda name: os.path.lexists(f"{TOP}/{name}")
 names = lambda folder="": sorted(os.listdir(f"{TOP}/{folder}"))
 
@@ -163,6 +164,109 @@ def control(keys, app):
     check("a menu entry can tell Lua", [h["data"] for h in mine] == [{"paths": [TOP + "/file2"]}], HEARD)
 
 
+def disk_bus():
+    """A system bus with a made-up USB disk, so that real ones stay out of this."""
+    os.makedirs(STICK)
+    with open(STICK + "/on stick.txt", "w") as f:
+        f.write("x")
+    conf = HOME + "/system.conf"
+    with open(conf, "w") as f:
+        f.write(f"""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path={HOME}/system-bus</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+    smoke.apps.append(subprocess.Popen(["dbus-daemon", "--nofork", f"--config-file={conf}"]))
+    address = f"unix:path={HOME}/system-bus"
+    until("the made-up system bus is there", lambda: os.path.exists(HOME + "/system-bus"), 3)
+    fake = os.path.dirname(os.path.abspath(__file__)) + "/fake-udisks.py"
+    smoke.apps.append(subprocess.Popen([sys.executable, fake, STICK, HOME + "/udisks.log"], env=os.environ | {"DBUS_SESSION_BUS_ADDRESS": address}))
+    os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = address
+    time.sleep(0.6)
+
+
+def rest(keys):
+    """Disks, columns, settings for one folder, and the usual program."""
+    pause = time.sleep
+    state = lambda: msg("state")["data"]
+    config = lambda: open(CONFIG).read()
+
+    def right_click(x, y):
+        keys.move(x, y)
+        keys.button(RIGHT, 1)
+        keys.button(RIGHT, 0)
+        pause(0.5)
+
+    # Disks
+    msg("go", path=TOP)
+    known = msg("disks").get("data")
+    check("only the USB disk is offered", [(d["name"], d["at"]) for d in known] == [("Stick", None)], known)
+    disk = known[0]["disk"]
+    msg("mount", disk=disk)
+    until("choosing it mounts it and goes there", lambda: state()["at"] == {"path": STICK}, 4)
+    pause(0.4)
+    shot("disk")
+    open(STICK + "/busy", "w").close()
+    msg("eject", disk=disk)
+    until("a busy disk is not let go", lambda: "still uses" in state()["status"], 4)
+    os.remove(STICK + "/busy")
+    HEARD.clear()
+    msg("eject", disk=disk)
+    until("a free one is", lambda: "can be taken out" in state()["status"], 4)
+    check("and it was left first", state()["at"] == {"path": HOME}, state()["at"])
+    did = open(HOME + "/udisks.log").read().split("\n")
+    check("it is unmounted, ejected and switched off", [d.split()[0] for d in did if d] == ["Mount", "Unmount", "Unmount", "Eject", "PowerOff"], did)
+    pause(0.3)
+    check("breadd hears of it", [h["data"] for h in HEARD if h["kind"] == "bread.bin.ejected"] == [{"name": "Stick"}], HEARD)
+
+    # Columns
+    with open(CONFIG, "w") as f:
+        f.write("# mine\n")
+    msg("go", path=TOP)
+    pause(1)
+    right_click(700, 65)
+    shot("columns")
+    keys.click(740, 65 + 22 + 32)
+    pause(0.5)
+    check("a right click on a title chooses columns", 'columns = ["name", "size", "modified", "kind"]' in config() and "# mine" in config(), config())
+    keys.click(1800, 1100)
+    pause(0.3)
+
+    # One folder
+    msg("do", action="only_here")
+    pause(0.5)
+    check("a folder can have settings of its own", '[folder."~/files"]' in config(), config())
+    msg("do", action="view")
+    pause(0.4)
+    check("and changes go there", 'view = "grid"' in config().split("[folder")[1], config())
+    msg("go", path=TOP + "/inner")
+    pause(0.5)
+    shot("other-folder")
+    msg("go", path=TOP)
+    pause(0.4)
+    msg("do", action="only_here")
+    pause(0.4)
+    check("and be like the others again", "[folder" not in config() and "# mine" in config(), config())
+
+    # The usual program for a kind of file
+    programs = HOME + "/.local/share/applications"
+    os.makedirs(programs, exist_ok=True)
+    for name in ("one", "two"):
+        with open(f"{programs}/{name}.desktop", "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec=sh -c 'echo {name} >> {HOME}/opened-with' %f\nMimeType=application/x-made-up;\n")
+    os.makedirs(HOME + "/.local/share/mime", exist_ok=True)
+    with open(programs + "/mimeinfo.cache", "w") as f:
+        f.write("[MIME Cache]\ntext/plain=one.desktop;two.desktop;\n")
+    with open(HOME + "/.config/mimeapps.list", "w") as f:
+        f.write("[Default Applications]\ntext/plain=one.desktop\n")
+    msg("select", paths=[TOP + "/alpha.txt"])
+    msg("do", action="open_with")
+    pause(0.4)
+    shot("open-with")
+    msg("choose", entry="usual:")
+    msg("choose", entry="usual:1")
+    until("a program can become the usual one", lambda: "text/plain=two.desktop" in open(HOME + "/.config/mimeapps.list").read(), 4)
+    until("and it opens the file", lambda: os.path.exists(HOME + "/opened-with") and open(HOME + "/opened-with").read() == "two\n", 4)
+
+
 def dragging(keys):
     """Files to a folder here, to another program, and from it."""
     pause = time.sleep
@@ -191,7 +295,10 @@ def dragging(keys):
     keys.tap("z", CTRL)
     until("which can be undone", lambda: there("beta.png") and not there("inner/beta.png"), 3)
     pause(0.6)
-    drag((400, row("beta.png")), (100, 121), "drag-trash")
+    drag((400, row("beta.png")), (100, 118), "drag-disk")
+    pause(0.5)
+    check("a disk that is not open takes no files", there("beta.png") and "Open that disk" in msg("state")["data"]["status"], msg("state"))
+    drag((400, row("beta.png")), (100, 152), "drag-trash")
     until("a drop on the trash puts it there", lambda: not there("beta.png"), 3)
     pause(0.6)
     keys.tap("z", CTRL)
@@ -306,8 +413,10 @@ def main():
     os.chmod(HOME + "/bin/xdg-open", 0o755)
     err = open("/tmp/opencode/breadbin.err", "w") if os.path.isdir("/tmp/opencode") else None
     threading.Thread(target=breadd, daemon=True).start()
+    disk_bus()
     time.sleep(0.2)
     begun = time.monotonic()
+    env["DBUS_SYSTEM_BUS_ADDRESS"] = os.environ["DBUS_SYSTEM_BUS_ADDRESS"]
     app = subprocess.Popen([os.environ["BREADBIN"], TOP], env=env, stderr=err)
     smoke.apps.append(app)
     until("the window opens", lambda: len(windows()) == 1, 15)
@@ -444,6 +553,7 @@ def main():
     dragging(keys)
     more(keys)
     control(keys, app)
+    rest(keys)
 
     # A very full folder
     os.makedirs(TOP + "/full")

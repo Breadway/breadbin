@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::Deserialize;
-pub use toml_edit::Value;
+pub use toml_edit::{Array, InlineTable, Value};
 use toml_edit::{DocumentMut, Item, Table};
 
 use crate::disk::{self, discard, part_in};
@@ -88,6 +88,10 @@ pub enum Act {
     Terminal,
     CopyPath,
     Properties,
+    /// Which columns show.
+    Columns,
+    /// View, columns and sorting for this folder alone, or not any more.
+    OnlyHere,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -216,7 +220,7 @@ impl Default for Menu {
         Self {
             entries: vec![
                 Open, NewTab, OpenWith, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract,
-                Compress, Terminal, CopyPath, Properties,
+                Compress, Terminal, CopyPath, Properties, Columns, OnlyHere,
             ],
             most: 8,
         }
@@ -395,6 +399,15 @@ pub fn change(text: &str, path: &[&str], value: impl Into<Value>) -> Result<Stri
     let text = file.to_string();
     Config::parse(&text)?;
     Ok(text)
+}
+
+/// Leave a folder without settings of its own.
+pub fn forget(text: &str, folder: &str) -> Result<String, String> {
+    let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    if let Some(all) = file.get_mut("folder").and_then(Item::as_table_like_mut) {
+        all.remove(folder);
+    }
+    Ok(file.to_string())
 }
 
 /// Write the file whole, or not at all. A link to it stays a link.

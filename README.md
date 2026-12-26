@@ -37,6 +37,8 @@ are good enough that nobody has to open it.
 - Every key
 
 Columns and view options can be set for everything, or for one folder.
+The menu has an entry for that. A right click on the title of a column chooses
+which ones show.
 
 The file is `~/.config/breadbin/config.toml`. All of it is optional:
 
@@ -85,11 +87,13 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 
 | Request | With |
 |---|---|
-| `state`, `list` | |
+| `state`, `list`, `disks` | |
+| `mount`, `eject` | `disk`, from `disks` |
 | `go` | `path`, or `trash:`, and `tab` |
 | `search` | `text`, looks in the folders below too |
 | `select` | `paths` |
 | `do` | `action`, by its name in the config file |
+| `choose` | `entry`, one of the open menu in `state` |
 | `copy`, `move` | `from`, `into` |
 | `trash` | `paths` |
 | `extract` | `paths`, `into` |
@@ -103,7 +107,7 @@ There is no request to delete for good, other than the one that asks. The
 socket is in `$XDG_RUNTIME_DIR/breadbin/`, for its owner only.
 
 The events are `bread.bin.` and `opened`, `copied`, `moved`, `trashed`,
-`erased`, `restored`, `extracted`, `compressed`, `undone` or `action.<word>`.
+`erased`, `restored`, `extracted`, `compressed`, `undone`, `ejected` or `action.<word>`.
 breadd gets them too, once it knows breadbin.
 
 ### Choosing files for other programs
