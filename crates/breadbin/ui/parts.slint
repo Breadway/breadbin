@@ -1,0 +1,108 @@
+import { Icons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+export component Glyph inherits Rectangle {
+    in property <string> name;
+    in property <color> tint: Theme.fg;
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    if name != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        property <string> own: Theme.glyphs == 0 ? "" : Theme.glyph(root.name, Theme.glyphs);
+        commands: self.own != "" ? self.own : Icons.named(root.name);
+        stroke: root.tint;
+        // Thinner than to scale when it is big.
+        stroke-width: min(root.size / 24, 1px + root.size / 60) * Theme.icon-line;
+        stroke-line-cap: round;
+    }
+}
+
+export component Words inherits Text {
+    color: Theme.fg;
+    font-family: Theme.font;
+    font-size: Theme.text-body;
+    vertical-alignment: center;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> label: text;
+    in property <bool> primary;
+    in property <bool> alarm;
+    in property <bool> enabled: true;
+    callback clicked;
+    property <color> ink: primary ? Theme.on : alarm ? Theme.on-red : Theme.fg;
+    height: Theme.size-button;
+    min-width: Theme.size-button;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-control;
+    background: alarm ? Theme.red : primary ? Theme.accent
+        : press.has-hover && enabled ? Theme.raise2 : text != "" ? Theme.raise : transparent;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: Theme.space-large;
+        padding-right: Theme.space-large;
+        spacing: Theme.space-small;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Glyph { name: root.icon; tint: root.ink; }
+        }
+        if root.text != "": Words { text: root.text; color: root.ink; }
+    }
+    press := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback edited(string);
+    callback accepted(string);
+    callback cancelled;
+    public function take-focus() { input.focus(); }
+    // Select the first part of the text, counted in bytes.
+    public function select(end: int) { input.set-selection-offsets(0, end); }
+    height: Theme.size-button;
+    border-radius: Theme.radius-control;
+    background: Theme.raise;
+    border-width: input.has-focus ? Theme.border-thin : Theme.border-none;
+    border-color: Theme.accent;
+    clip: true;
+    input := TextInput {
+        x: Theme.space-wider;
+        width: parent.width - 2 * Theme.space-wider;
+        color: Theme.fg;
+        font-family: Theme.font;
+        font-size: Theme.text-body;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if input.text == "": Words {
+        x: Theme.space-wider;
+        text: root.placeholder;
+        color: Theme.mute;
+    }
+}

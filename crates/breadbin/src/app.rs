@@ -1,0 +1,1567 @@
+//! What the window shows, and what happens when it is used.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap, VecDeque},
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
+    io::Write,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    rc::Rc,
+    thread,
+};
+
+use breadbin_core::{
+    Answer, Item, Kind, Step, Trash, Trouble,
+    config::{self, Act as Do, Click, Column as Col, Config, Place as Side, View},
+    disk,
+    folder::{self, Entry},
+    make_folder, names, rename,
+};
+use chrono::Local;
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key,
+};
+
+use crate::{
+    Act, Choice, Column, Files, Place, Row,
+    keys::{self, Press},
+    look, show,
+    watch::Watch,
+    work::{self, Job, Question, Reply, Running, Said},
+};
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Do something with the app, on the window's own thread.
+fn with(work: impl FnOnce(&mut App)) {
+    APP.with(|app| {
+        if let Some(app) = app.borrow_mut().as_mut() {
+            work(app);
+        }
+    });
+}
+
+/// The same, from any thread.
+fn later(work: impl FnOnce(&mut App) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(work));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Location {
+    Folder(PathBuf),
+    Trash,
+}
+
+/// How the sidebar and history name the trash.
+const TRASH: &str = "trash:";
+
+struct Shown {
+    entry: Entry,
+    path: PathBuf,
+    /// If it is in the trash.
+    item: Option<Item>,
+}
+
+/// What the open question is about.
+enum Asked {
+    Rename(PathBuf),
+    NewFolder(PathBuf),
+    Erase(Job),
+    Work(bool),
+    Close,
+}
+
+struct App {
+    window: Files,
+    rows: Rc<VecModel<Row>>,
+    home: PathBuf,
+    config: Config,
+    config_text: String,
+    keys: Vec<(Press, Do)>,
+    people: HashMap<u32, String>,
+    at: Location,
+    back: Vec<Location>,
+    forward: Vec<Location>,
+    all: Vec<Shown>,
+    /// The ones that are not hidden or filtered out, by their place in `all`.
+    seen: Vec<usize>,
+    selected: BTreeSet<OsString>,
+    current: Option<usize>,
+    anchor: usize,
+    find: String,
+    /// Letters typed to jump to a name, and when.
+    jump: (String, Option<std::time::Instant>),
+    /// Grows with every read, so that a slow one cannot replace a newer.
+    turn: u64,
+    reading: bool,
+    /// Select this once it is there.
+    wanted: Option<OsString>,
+    problem: String,
+    config_problem: String,
+    trash: Option<Trash>,
+    cut: Vec<PathBuf>,
+    jobs: VecDeque<Job>,
+    running: Option<(Running, &'static str)>,
+    asked: Option<Asked>,
+    closing: bool,
+    done: Vec<Vec<Step>>,
+    watch: Option<Watch>,
+    always: Vec<Option<i32>>,
+    /// Knead tells the colours, so the wallpaper's are not needed.
+    knead: bool,
+}
+
+fn config_path() -> Option<PathBuf> {
+    let absolute = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
+    Some(base.join("breadbin/config.toml"))
+}
+
+fn list<T: Clone + 'static>(all: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(all))
+}
+
+fn choice(id: &str, text: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        text: text.into(),
+        enabled: true,
+        ..Choice::default()
+    }
+}
+
+fn primary(id: &str, text: &str) -> Choice {
+    Choice {
+        primary: true,
+        ..choice(id, text)
+    }
+}
+
+fn alarm(id: &str, text: &str) -> Choice {
+    Choice {
+        alarm: true,
+        ..choice(id, text)
+    }
+}
+
+/// Start a program that outlives us.
+fn launch(program: &OsStr, args: &[OsString], folder: &Path) -> io::Result<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .spawn()?;
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn put_on_clipboard(kind: &str, text: &str) -> io::Result<()> {
+    let mut child = Command::new("wl-copy")
+        .args(["--type", kind])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut to) = child.stdin.take() {
+        to.write_all(text.as_bytes())?;
+    }
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn files_on_clipboard() -> Vec<PathBuf> {
+    let out = Command::new("timeout")
+        .args(["5", "wl-paste", "--no-newline", "--type", "text/uri-list"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let text = out.ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let text = String::from_utf8(text.unwrap_or_default()).unwrap_or_default();
+    text.lines().filter_map(names::from_uri).collect()
+}
+
+pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/".into());
+    let start = match folder {
+        Some(folder) => {
+            let uri = folder.to_str().and_then(names::from_uri);
+            let path = uri.unwrap_or_else(|| PathBuf::from(&folder));
+            std::path::absolute(&path)?
+        }
+        None => home.clone(),
+    };
+    let window = Files::new()?;
+    let _ = slint::set_xdg_app_id("breadbin");
+    let rows = Rc::new(VecModel::default());
+    window.set_rows(ModelRc::from(rows.clone()));
+    let watch = Watch::new(|| later(App::changed));
+    let mut app = App {
+        window: window.clone_strong(),
+        rows,
+        config: Config::default(),
+        config_text: String::new(),
+        keys: keys::all(&Config::default())?,
+        people: show::people(),
+        at: Location::Folder(home.clone()),
+        home,
+        back: Vec::new(),
+        forward: Vec::new(),
+        all: Vec::new(),
+        seen: Vec::new(),
+        selected: BTreeSet::new(),
+        current: None,
+        anchor: 0,
+        find: String::new(),
+        jump: (String::new(), None),
+        turn: 0,
+        reading: false,
+        wanted: None,
+        problem: String::new(),
+        config_problem: String::new(),
+        trash: Trash::new().ok(),
+        cut: Vec::new(),
+        jobs: VecDeque::new(),
+        running: None,
+        asked: None,
+        closing: false,
+        done: Vec::new(),
+        watch,
+        always: Vec::new(),
+        knead: false,
+    };
+    app.knead = look::follow(|all| later(move |app| look::from_knead(&app.window, &all)));
+    if !app.knead {
+        look::from_wallpaper(&app.window);
+    }
+    // Watched even before there is a file in it.
+    let config = config_path();
+    let folders = [
+        config.as_deref().and_then(Path::parent),
+        look::palette().as_deref().and_then(Path::parent),
+    ]
+    .map(|p| p.map(Path::to_owned));
+    if let (Some(watch), [config, palette]) = (&app.watch, &folders) {
+        if let Some(config) = config {
+            let _ = fs::create_dir_all(config);
+            app.always.push(watch.always(config));
+        }
+        if let Some(palette) = palette.as_ref().filter(|_| !app.knead) {
+            app.always.push(watch.always(palette));
+        }
+    }
+    app.read_config();
+    app.dress();
+    // A file opens the folder it is in.
+    if start.is_dir() || !start.exists() {
+        app.go(Location::Folder(start), false);
+    } else {
+        app.wanted = start.file_name().map(Into::into);
+        app.go(
+            Location::Folder(start.parent().unwrap_or(&start).into()),
+            false,
+        );
+    }
+    APP.with(|slot| *slot.borrow_mut() = Some(app));
+    connect(&window);
+    window.show()?;
+    slint::run_event_loop()?;
+    window.hide()?;
+    Ok(())
+}
+
+fn connect(window: &Files) {
+    let act = window.global::<Act>();
+    act.on_run(|id| with(|app| app.run(&id)));
+    act.on_choose(|id| {
+        with(|app| {
+            app.window.set_menu_open(false);
+            app.run(&id);
+        });
+    });
+    act.on_go(|path| {
+        with(|app| {
+            let to = match path.as_str() {
+                TRASH => Location::Trash,
+                path => Location::Folder(path.into()),
+            };
+            app.go(to, true);
+        });
+    });
+    act.on_pick(|index, ctrl, shift| {
+        with(|app| {
+            app.window.set_menu_open(false);
+            app.window.invoke_take_keys();
+            match usize::try_from(index) {
+                Ok(index) => app.pick(index, ctrl, shift),
+                Err(_) if !ctrl && !shift => app.clear(),
+                Err(_) => {}
+            }
+        });
+    });
+    act.on_open(|index| {
+        with(|app| {
+            if let Ok(index) = usize::try_from(index) {
+                app.pick(index, false, false);
+                app.open();
+            }
+        });
+    });
+    act.on_menu(|index, x, y| with(|app| app.menu(index, x, y)));
+    act.on_key(|text, ctrl, alt, shift| {
+        let mut used = false;
+        with(|app| used = app.key(&text, ctrl, alt, shift));
+        used
+    });
+    act.on_sort(|id| with(|app| app.sort_by(&id)));
+    act.on_width(|id, width| with(|app| app.widen(&id, width)));
+    act.on_find(|text| {
+        with(|app| {
+            app.find = text.to_lowercase();
+            app.fill();
+        });
+    });
+    act.on_typed(|text| with(|app| app.typed(&text)));
+    act.on_answer(|id, text, all| with(|app| app.answer(&id, &text, all)));
+    act.on_cancel(|| with(App::stop_typing));
+    window.window().on_close_requested(|| {
+        let mut busy = false;
+        with(|app| {
+            busy = app.running.is_some();
+            if busy {
+                app.ask(
+                    Asked::Close,
+                    "Files is still working",
+                    "What is done so far stays, and nothing is lost.",
+                    None,
+                    false,
+                    vec![
+                        primary("stay", "Keep going"),
+                        alarm("stop", "Stop and close"),
+                    ],
+                );
+            }
+        });
+        if busy {
+            return CloseRequestResponse::KeepWindowShown;
+        }
+        let _ = slint::quit_event_loop();
+        CloseRequestResponse::HideWindow
+    });
+}
+
+impl App {
+    // Settings
+
+    fn read_config(&mut self) {
+        let text = config_path().map(fs::read_to_string);
+        let text = match text {
+            Some(Ok(text)) => text,
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+                self.config_problem = format!("config.toml: {}", work::reason(&e));
+                return;
+            }
+            _ => String::new(),
+        };
+        let read = Config::parse(&text).and_then(|c| Ok((keys::all(&c)?, c)));
+        match read {
+            Ok((keys, config)) => {
+                (self.keys, self.config) = (keys, config);
+                self.config_problem.clear();
+            }
+            // The last good one stays.
+            Err(why) => {
+                let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+                self.config_problem = format!("config.toml: {why}");
+            }
+        }
+        self.config_text = text;
+    }
+
+    /// The settings for the folder that is shown.
+    fn here(&self) -> Config {
+        match &self.at {
+            Location::Folder(path) => self.config.in_folder(path, &self.home),
+            Location::Trash => self.config.clone(),
+        }
+    }
+
+    /// Keep something that was changed in the window. It goes to the folder's
+    /// own settings if it has this one.
+    fn keep(&mut self, path: &[&str], value: impl Into<config::Value>) {
+        let own = match &self.at {
+            Location::Folder(at) => self.config.folders.iter().find(|(name, special)| {
+                let name = match name.strip_prefix('~') {
+                    Some(rest) => self.home.join(rest.trim_start_matches('/')),
+                    None => PathBuf::from(name),
+                };
+                let has = match path[0] {
+                    "sort" => special.sort.is_some(),
+                    "view" => special.view.is_some(),
+                    "hidden" => special.hidden.is_some(),
+                    _ => false,
+                };
+                name == *at && has
+            }),
+            Location::Trash => None,
+        };
+        let own = own.map(|(name, _)| name.clone());
+        let mut whole: Vec<&str> = own.iter().flat_map(|n| ["folder", n.as_str()]).collect();
+        whole.extend(path);
+        // Not over a file that is being worked on.
+        let text = config_path().and_then(|p| fs::read_to_string(p).ok());
+        let new = config::change(&text.unwrap_or_default(), &whole, value);
+        let saved = new.and_then(|text| {
+            let path = config_path().ok_or("there is no home folder")?;
+            config::save(&path, &text).map_err(|e| work::reason(&e))
+        });
+        match saved {
+            Ok(()) => {
+                self.read_config();
+                self.dress();
+            }
+            Err(why) => self.config_problem = format!("config.toml: {why}"),
+        }
+        self.fill();
+    }
+
+    /// Everything that comes from the settings.
+    fn dress(&mut self) {
+        let here = self.here();
+        let w = &self.window;
+        let side = |side: Side| match side {
+            Side::Top => "top",
+            Side::Bottom => "bottom",
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Hidden => "hidden",
+        };
+        w.set_toolbar(side(here.toolbar.place).into());
+        w.set_sidebar(side(here.sidebar.place).into());
+        w.set_sidebar_width(here.sidebar.width as f32);
+        w.set_grid(here.view == View::Grid);
+        w.set_single(here.click == Click::Single);
+        w.set_icon_size(here.icon_size as f32);
+        w.set_row_height(here.row_height as f32);
+        let mut fixed = 0.0;
+        let columns = here.columns.iter().map(|c| {
+            let width = here.widths.get(c).copied().filter(|_| *c != Col::Name);
+            let width = width.unwrap_or(show::usual_width(*c)) as f32;
+            fixed += width;
+            Column {
+                id: show::id(*c).into(),
+                title: show::title(*c).into(),
+                width,
+                sorted: match (here.sort.by == *c, here.sort.descending) {
+                    (true, false) => "up",
+                    (true, true) => "down",
+                    _ => "",
+                }
+                .into(),
+            }
+        });
+        w.set_columns(list(columns.collect()));
+        w.set_fixed(fixed);
+        self.fill_places();
+        self.fill_tools();
+    }
+
+    fn fill_tools(&self) {
+        let choices = |acts: &[Do]| {
+            // The path is always in the middle.
+            let acts = acts.iter().filter(|a| **a != Do::Path);
+            let choices = acts.filter_map(|act| {
+                let (id, icon, text) = show::act(*act)?;
+                let enabled = match act {
+                    Do::Back => !self.back.is_empty(),
+                    Do::Forward => !self.forward.is_empty(),
+                    Do::Up => matches!(&self.at, Location::Folder(p) if p.parent().is_some()),
+                    _ => true,
+                };
+                Some(Choice {
+                    icon: icon.into(),
+                    enabled,
+                    ..choice(id, text)
+                })
+            });
+            list(choices.collect())
+        };
+        self.window.set_left(choices(&self.config.toolbar.left));
+        self.window.set_right(choices(&self.config.toolbar.right));
+    }
+
+    fn fill_places(&self) {
+        let dirs = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let dirs = dirs.unwrap_or_else(|| self.home.join(".config"));
+        let dirs = fs::read_to_string(dirs.join("user-dirs.dirs")).unwrap_or_default();
+        let known = |name: &str| -> PathBuf {
+            let key = format!(
+                "XDG_{}_DIR=",
+                name.to_uppercase().replace("DOWNLOADS", "DOWNLOAD")
+            );
+            let line = dirs.lines().find_map(|l| l.strip_prefix(&key));
+            let path = line.map(|l| l.trim_matches('"').to_owned());
+            match path.as_deref().map(|p| (p.strip_prefix("$HOME"), p)) {
+                Some((Some(rest), _)) => self.home.join(rest.trim_start_matches('/')),
+                Some((None, path)) => path.into(),
+                None => {
+                    let mut letters = name.chars();
+                    let first = letters.next().map(|c| c.to_uppercase().to_string());
+                    self.home.join(first.unwrap_or_default() + letters.as_str())
+                }
+            }
+        };
+        let mut all = Vec::new();
+        let mut add = |title: String, icon: &str, path: &Path| {
+            let here = matches!(&self.at, Location::Folder(at) if at == path);
+            all.push(Place {
+                title: title.into(),
+                icon: icon.into(),
+                path: path.to_string_lossy().as_ref().into(),
+                here,
+            });
+        };
+        let last = |p: &Path| {
+            let name = p.file_name().unwrap_or(p.as_os_str());
+            name.to_string_lossy().into_owned()
+        };
+        for item in &self.config.sidebar.items {
+            match item.as_str() {
+                "home" => add("Home".into(), "folder", &self.home),
+                "trash" => add("Trash".into(), "x", Path::new(TRASH)),
+                "disks" => {
+                    let away = ["/run/media", "/media", "/mnt"];
+                    let mounts = disk::mounts();
+                    for m in mounts
+                        .iter()
+                        .filter(|m| away.iter().any(|a| m.starts_with(a)))
+                    {
+                        add(last(m), "shelf", m);
+                    }
+                }
+                path if path.starts_with(['/', '~']) => {
+                    let path = match path.strip_prefix('~') {
+                        Some(rest) => self.home.join(rest.trim_start_matches('/')),
+                        None => path.into(),
+                    };
+                    add(last(&path), "folder", &path);
+                }
+                name => {
+                    let path = known(name);
+                    if path.is_dir() && path != self.home {
+                        add(last(&path), "folder", &path);
+                    }
+                }
+            }
+        }
+        for place in &mut all {
+            place.here |= self.at == Location::Trash && place.path == TRASH;
+        }
+        self.window.set_places(list(all));
+    }
+
+    /// A watched folder changed.
+    fn changed(&mut self) {
+        let text = config_path().and_then(|p| fs::read_to_string(p).ok());
+        if text.unwrap_or_default() != self.config_text {
+            self.read_config();
+            self.dress();
+        }
+        if !self.knead {
+            look::from_wallpaper(&self.window);
+        }
+        self.read();
+    }
+
+    // Folders
+
+    fn go(&mut self, to: Location, remember: bool) {
+        if remember && to != self.at {
+            self.back.push(self.at.clone());
+            self.forward.clear();
+        }
+        let moved = to != self.at || self.turn == 0;
+        self.at = to;
+        if moved {
+            self.selected.clear();
+            self.current = None;
+            self.find.clear();
+            self.problem.clear();
+            self.all.clear();
+            self.window.set_writing(false);
+            self.window.set_finding(false);
+            self.window.set_found("".into());
+            self.window.invoke_to_top();
+        }
+        let (title, path) = match &self.at {
+            Location::Trash => ("Trash".into(), "Trash".into()),
+            Location::Folder(path) => {
+                if let Some(watch) = &mut self.watch {
+                    watch.follow(path, &self.always);
+                }
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                (name.to_string_lossy(), path.to_string_lossy())
+            }
+        };
+        self.window.set_folder_title(title.as_ref().into());
+        self.window.set_path(path.as_ref().into());
+        self.dress();
+        self.read();
+    }
+
+    /// Read the folder away from the window, which may take a while.
+    fn read(&mut self) {
+        self.turn += 1;
+        self.reading = true;
+        let (turn, at) = (self.turn, self.at.clone());
+        let (trash, sort) = (self.trash.clone(), self.here().sort);
+        thread::spawn(move || {
+            let found = match &at {
+                Location::Folder(path) => folder::read(path).map(|mut all| {
+                    folder::sort(&mut all, &sort);
+                    let shown = |entry: Entry| Shown {
+                        path: path.join(&entry.name),
+                        entry,
+                        item: None,
+                    };
+                    all.into_iter().map(shown).collect::<Vec<_>>()
+                }),
+                Location::Trash => {
+                    let items = trash.map(|t| t.list()).unwrap_or_default().into_iter();
+                    let shown = |item: Item| {
+                        let name = item.from.file_name().unwrap_or_default().to_owned();
+                        Some(Shown {
+                            entry: Entry::read(&item.file, name).ok()?,
+                            path: item.file.clone(),
+                            item: Some(item),
+                        })
+                    };
+                    Ok(items.filter_map(shown).collect())
+                }
+            };
+            later(move |app| app.arrived(turn, found));
+        });
+        if self.all.is_empty() {
+            self.fill();
+        }
+    }
+
+    fn arrived(&mut self, turn: u64, found: io::Result<Vec<Shown>>) {
+        if turn != self.turn {
+            return;
+        }
+        self.reading = false;
+        let current = self.current.and_then(|i| Some(self.get(i)?.path.clone()));
+        match found {
+            Ok(all) => {
+                self.all = all;
+                self.problem.clear();
+            }
+            Err(error) => {
+                self.all.clear();
+                self.problem = work::reason(&error);
+            }
+        }
+        self.sift();
+        let wanted = self.wanted.take_if(|_| true);
+        if let Some(name) = wanted {
+            let at = self
+                .seen
+                .iter()
+                .position(|i| self.all[*i].entry.name == name);
+            if let Some(at) = at {
+                self.pick(at, false, false);
+            } else {
+                // It may only come with the next change.
+                self.wanted = Some(name);
+            }
+        } else if let Some(path) = current {
+            self.current = self.seen.iter().position(|i| self.all[*i].path == path);
+        }
+        let there: BTreeSet<_> = self.all.iter().map(|s| s.path.as_os_str()).collect();
+        self.selected.retain(|p| there.contains(p.as_os_str()));
+        self.fill();
+    }
+
+    fn get(&self, index: usize) -> Option<&Shown> {
+        self.all.get(*self.seen.get(index)?)
+    }
+
+    /// Leave out what is hidden or does not have what was searched for.
+    fn sift(&mut self) {
+        let hidden = self.here().hidden || self.at == Location::Trash;
+        let fits = |s: &Shown| {
+            let name = || s.entry.name.to_string_lossy().to_lowercase();
+            (hidden || !s.entry.hidden) && (self.find.is_empty() || name().contains(&self.find))
+        };
+        let all = self.all.iter().enumerate();
+        self.seen = all.filter(|(_, s)| fits(s)).map(|(i, _)| i).collect();
+    }
+
+    fn cell(&self, shown: &Shown, column: Col) -> SharedString {
+        let (e, now) = (&shown.entry, Local::now());
+        let time = |t: Option<_>| t.map(|t| show::time(t, now)).unwrap_or_default();
+        match column {
+            Col::Name => e.name.to_string_lossy().into_owned(),
+            Col::Size if e.folder => String::new(),
+            Col::Size => show::size(e.size),
+            Col::Kind => show::kind(e),
+            Col::Modified => time(e.modified),
+            Col::Created => time(e.created),
+            Col::Owner => {
+                let name = self.people.get(&e.owner).cloned();
+                name.unwrap_or_else(|| e.owner.to_string())
+            }
+            Col::Permissions => show::permissions(e.mode),
+        }
+        .into()
+    }
+
+    fn fill(&mut self) {
+        self.sift();
+        self.current = self.current.filter(|i| *i < self.seen.len());
+        let columns = self.here().columns;
+        let rows = self.seen.iter().enumerate().map(|(n, i)| {
+            let shown = &self.all[*i];
+            Row {
+                name: shown.entry.name.to_string_lossy().as_ref().into(),
+                icon: show::icon(&shown.entry).into(),
+                cells: list(columns.iter().map(|c| self.cell(shown, *c)).collect()),
+                selected: self.selected.contains(shown.path.as_os_str()),
+                current: self.current == Some(n),
+                faint: shown.entry.hidden || self.cut.contains(&shown.path),
+            }
+        });
+        let rows: Vec<Row> = rows.collect();
+        self.rows.set_vec(rows);
+        self.tell();
+    }
+
+    /// Only what is selected is different.
+    fn mark(&mut self) {
+        for n in 0..self.seen.len() {
+            let Some(mut row) = self.rows.row_data(n) else {
+                break;
+            };
+            let selected = self
+                .selected
+                .contains(self.all[self.seen[n]].path.as_os_str());
+            let current = self.current == Some(n);
+            if (row.selected, row.current) != (selected, current) {
+                (row.selected, row.current) = (selected, current);
+                self.rows.set_row_data(n, row);
+            }
+        }
+        self.tell();
+    }
+
+    fn tell(&self) {
+        let w = &self.window;
+        let empty = match (&self.at, self.find.is_empty()) {
+            _ if self.reading => "",
+            _ if !self.problem.is_empty() => &self.problem,
+            (_, false) => "Nothing here has that in its name.",
+            (Location::Trash, _) => "The trash is empty.",
+            _ if !self.all.is_empty() => "Everything in here is hidden.",
+            _ => "This folder is empty.",
+        };
+        w.set_empty(empty.into());
+        let count = |n: usize| match n {
+            1 => "1 item".to_owned(),
+            n => format!("{n} items"),
+        };
+        let chosen = self.chosen();
+        let status = if !self.config_problem.is_empty() {
+            self.config_problem.clone()
+        } else if !self.problem.is_empty() {
+            self.problem.clone()
+        } else if chosen.is_empty() {
+            count(self.seen.len())
+        } else {
+            let bytes: u64 = chosen.iter().map(|s| s.entry.size).sum();
+            let folders = chosen.iter().any(|s| s.entry.folder);
+            let size = if folders {
+                String::new()
+            } else {
+                format!(", {}", show::size(bytes))
+            };
+            format!("{} selected{size}", count(chosen.len()))
+        };
+        w.set_status(status.into());
+        w.set_warn(!self.config_problem.is_empty() || !self.problem.is_empty());
+    }
+
+    // Selecting
+
+    fn chosen(&self) -> Vec<&Shown> {
+        let seen = self.seen.iter().map(|i| &self.all[*i]);
+        seen.filter(|s| self.selected.contains(s.path.as_os_str()))
+            .collect()
+    }
+
+    fn chosen_paths(&self) -> Vec<PathBuf> {
+        self.chosen().into_iter().map(|s| s.path.clone()).collect()
+    }
+
+    fn pick(&mut self, index: usize, add: bool, range: bool) {
+        let Some(path) = self.get(index).map(|s| s.path.clone().into_os_string()) else {
+            return;
+        };
+        if !add {
+            self.selected.clear();
+        }
+        if range {
+            let (a, b) = (self.anchor.min(index), self.anchor.max(index));
+            let paths = (a..=b).filter_map(|i| Some(self.get(i)?.path.clone().into_os_string()));
+            let paths: Vec<_> = paths.collect();
+            self.selected.extend(paths);
+        } else {
+            if !add || !self.selected.remove(&path) {
+                self.selected.insert(path);
+            }
+            self.anchor = index;
+        }
+        self.current = Some(index);
+        self.mark();
+    }
+
+    fn clear(&mut self) {
+        self.selected.clear();
+        self.mark();
+    }
+
+    fn step(&mut self, by: isize, range: bool) {
+        let last = self.seen.len().saturating_sub(1);
+        let to = match self.current {
+            Some(now) => now.saturating_add_signed(by).min(last),
+            None if by < 0 => last,
+            None => 0,
+        };
+        if !self.seen.is_empty() {
+            self.pick(to, false, range);
+            self.window.invoke_reveal(to as i32);
+        }
+    }
+
+    // Keys and the menu
+
+    fn key(&mut self, text: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
+        if self.window.get_asking() {
+            if text == char::from(Key::Escape).to_string() {
+                self.answer("", "", false);
+            }
+            return true;
+        }
+        let press = Press {
+            text: text.to_lowercase(),
+            ctrl,
+            alt,
+            shift,
+        };
+        if let Some((_, act)) = self.keys.iter().find(|(p, _)| *p == press) {
+            let act = *act;
+            self.jump.0.clear();
+            self.window.set_menu_open(false);
+            self.act(act);
+            return true;
+        }
+        let is = |key: Key| text == char::from(key).to_string();
+        let grid = self.window.get_grid();
+        let across = if grid {
+            self.window.get_across() as isize
+        } else {
+            1
+        };
+        let page = self.window.get_page() as isize * across;
+        if ctrl || alt {
+            return false;
+        }
+        match () {
+            () if is(Key::Escape) => {
+                if self.window.get_menu_open() {
+                    self.window.set_menu_open(false);
+                } else if self.window.get_finding() {
+                    self.stop_typing();
+                } else {
+                    self.clear();
+                }
+            }
+            () if is(Key::DownArrow) => self.step(across, shift),
+            () if is(Key::UpArrow) => self.step(-across, shift),
+            () if is(Key::RightArrow) && grid => self.step(1, shift),
+            () if is(Key::LeftArrow) && grid => self.step(-1, shift),
+            () if is(Key::PageDown) => self.step(page, shift),
+            () if is(Key::PageUp) => self.step(-page, shift),
+            () if is(Key::Home) => self.step(isize::MIN / 2, shift),
+            () if is(Key::End) => self.step(isize::MAX / 2, shift),
+            () if is(Key::Menu) => self.menu(-1, 240.0, 90.0),
+            () => return self.jump_to(text),
+        }
+        true
+    }
+
+    /// Go to the first name that starts with what is being typed.
+    fn jump_to(&mut self, text: &str) -> bool {
+        let written = |c: char| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(&c);
+        if text.is_empty() || !text.chars().all(written) {
+            return false;
+        }
+        let soon = |t: std::time::Instant| t.elapsed().as_millis() < 800;
+        if !self.jump.1.is_some_and(soon) {
+            self.jump.0.clear();
+        }
+        self.jump.0.push_str(&text.to_lowercase());
+        self.jump.1 = Some(std::time::Instant::now());
+        let starts = |i: &usize| {
+            let name = self.all[*i].entry.name.to_string_lossy();
+            name.to_lowercase().starts_with(&self.jump.0)
+        };
+        if let Some(at) = self.seen.iter().position(starts) {
+            self.pick(at, false, false);
+            self.window.invoke_reveal(at as i32);
+        }
+        true
+    }
+
+    fn menu(&mut self, index: i32, x: f32, y: f32) {
+        if let Ok(index) = usize::try_from(index) {
+            let chosen = self
+                .get(index)
+                .is_some_and(|s| self.selected.contains(s.path.as_os_str()));
+            if !chosen {
+                self.pick(index, false, false);
+            }
+        }
+        let chosen = self.chosen();
+        let some = !chosen.is_empty();
+        let mut entries = Vec::new();
+        if self.at == Location::Trash {
+            if some {
+                entries.push(Choice {
+                    icon: "undo".into(),
+                    ..choice("restore", "Put back")
+                });
+                entries.push(Choice {
+                    icon: "x".into(),
+                    ..alarm("erase", "Delete for good")
+                });
+            }
+        } else {
+            let fits = |act: &Do| match act {
+                Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
+                Do::Rename => chosen.len() == 1,
+                Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
+                _ => true,
+            };
+            let usual = self.config.menu.entries.iter().filter(|a| fits(a));
+            entries.extend(usual.filter_map(|act| {
+                let (id, icon, text) = show::act(*act)?;
+                Some(Choice {
+                    icon: icon.into(),
+                    alarm: *act == Do::Erase,
+                    ..choice(id, text)
+                })
+            }));
+            for (n, own) in self.config.actions.iter().enumerate() {
+                let is = |s: &&Shown| {
+                    own.endings
+                        .iter()
+                        .any(|e| e.to_lowercase() == s.entry.ending())
+                };
+                if some && (own.endings.is_empty() || chosen.iter().all(is)) {
+                    entries.push(Choice {
+                        icon: "bolt".into(),
+                        ..choice(&format!("own:{n}"), &own.name)
+                    });
+                }
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let most = self.config.menu.most.max(1);
+        if entries.len() > most + 1 {
+            let rest = entries.split_off(most);
+            MORE.with(|more| *more.borrow_mut() = rest);
+            entries.push(Choice {
+                icon: "next".into(),
+                ..choice("more", "More")
+            });
+        }
+        self.window.set_menu(list(entries));
+        self.window.set_menu_x(x);
+        self.window.set_menu_y(y);
+        self.window.set_menu_open(true);
+    }
+
+    // Doing things
+
+    fn run(&mut self, id: &str) {
+        let known = |act: &Do| show::act(*act).is_some_and(|(name, ..)| name == id);
+        if let Some(act) = ALL.iter().find(|a| known(a)) {
+            return self.act(*act);
+        }
+        match id.split_once(':').unwrap_or((id, "")) {
+            ("more", _) => {
+                let rest = MORE.with(|more| more.take());
+                self.window.set_menu(list(rest));
+                self.window.set_menu_open(true);
+            }
+            ("restore", _) => {
+                let items = self.chosen().into_iter().filter_map(|s| s.item.clone());
+                self.queue(Job::Restore(items.collect()));
+            }
+            ("own", n) => self.run_own(n.parse().unwrap_or(usize::MAX)),
+            ("stop", _) => {
+                if let Some((running, _)) = &self.running {
+                    running.cancel();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn act(&mut self, act: Do) {
+        match act {
+            Do::Back => {
+                if let Some(to) = self.back.pop() {
+                    self.forward.push(self.at.clone());
+                    self.go(to, false);
+                }
+            }
+            Do::Forward => {
+                if let Some(to) = self.forward.pop() {
+                    self.back.push(self.at.clone());
+                    self.go(to, false);
+                }
+            }
+            Do::Up => {
+                if let Location::Folder(at) = &self.at
+                    && let Some(up) = at.parent()
+                {
+                    self.wanted = at.file_name().map(Into::into);
+                    self.go(Location::Folder(up.to_owned()), true);
+                }
+            }
+            Do::Refresh => self.read(),
+            Do::Open => self.open(),
+            Do::NewFolder => {
+                if let Location::Folder(at) = self.at.clone() {
+                    let choices = vec![primary("ok", "Make it"), choice("", "Cancel")];
+                    let name = Some(("New folder".into(), 10));
+                    self.ask(Asked::NewFolder(at), "New folder", "", name, false, choices);
+                }
+            }
+            Do::Cut | Do::Copy => self.take(act == Do::Cut),
+            Do::Paste => self.paste(),
+            Do::Rename => {
+                let chosen = self.chosen_paths();
+                let (Some(path), true) = (chosen.first(), self.at != Location::Trash) else {
+                    return;
+                };
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let stem = path.file_stem().filter(|_| !path.is_dir());
+                let stem = stem.map_or(name.len(), |s| s.to_string_lossy().len());
+                let choices = vec![primary("ok", "Rename"), choice("", "Cancel")];
+                let name = Some((name.into_owned(), stem as i32));
+                self.ask(
+                    Asked::Rename(path.clone()),
+                    "Rename",
+                    "",
+                    name,
+                    false,
+                    choices,
+                );
+            }
+            Do::Trash if self.at == Location::Trash => self.act(Do::Erase),
+            Do::Trash => self.queue(Job::Trash(self.chosen_paths())),
+            Do::Erase => {
+                let chosen = self.chosen();
+                let what = match chosen.as_slice() {
+                    [] => return,
+                    [one] => format!("\u{201c}{}\u{201d}", one.entry.name.to_string_lossy()),
+                    many => format!("{} things", many.len()),
+                };
+                let job = if self.at == Location::Trash {
+                    let items = chosen.iter().filter_map(|s| s.item.clone());
+                    Job::EraseItems(items.collect())
+                } else {
+                    Job::Erase(self.chosen_paths())
+                };
+                let choices = vec![choice("", "Keep"), alarm("ok", "Delete for good")];
+                self.ask(
+                    Asked::Erase(job),
+                    &format!("Delete {what} for good?"),
+                    "This cannot be undone.",
+                    None,
+                    false,
+                    choices,
+                );
+            }
+            Do::Undo => {
+                if self.running.is_none()
+                    && let Some(steps) = self.done.pop()
+                {
+                    self.queue(Job::Undo(steps));
+                }
+            }
+            Do::SelectAll => {
+                let all = self.seen.iter().map(|i| self.all[*i].path.clone().into());
+                self.selected = all.collect();
+                self.mark();
+            }
+            Do::Search => {
+                self.window.set_finding(true);
+                self.window.invoke_take_search();
+            }
+            Do::Path if self.at != Location::Trash => self.window.set_writing(true),
+            Do::View => {
+                let grid = self.here().view == View::Grid;
+                self.keep(&["view"], if grid { "list" } else { "grid" });
+            }
+            Do::Hidden => {
+                let hidden = self.here().hidden;
+                self.keep(&["hidden"], !hidden);
+            }
+            Do::Terminal => {
+                let program = env::var_os("TERMINAL").unwrap_or_else(|| "kitty".into());
+                self.launch(&program, &[]);
+            }
+            Do::CopyPath => {
+                let mut paths = self.chosen_paths();
+                if let (true, Location::Folder(at)) = (paths.is_empty(), &self.at) {
+                    paths.push(at.clone());
+                }
+                let lines: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+                if let Err(e) = put_on_clipboard("text/plain;charset=utf-8", &lines.join("\n")) {
+                    self.fail(&format!("wl-copy: {}", work::reason(&e)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.problem = why.to_owned();
+        self.tell();
+    }
+
+    fn launch(&mut self, program: &OsStr, args: &[OsString]) {
+        let folder = match &self.at {
+            Location::Folder(at) => at.clone(),
+            Location::Trash => self.home.clone(),
+        };
+        if let Err(error) = launch(program, args, &folder) {
+            let name = program.to_string_lossy();
+            self.fail(&format!("{name}: {}", work::reason(&error)));
+        }
+    }
+
+    fn open(&mut self) {
+        if self.at == Location::Trash {
+            return;
+        }
+        let chosen = self.chosen();
+        if let [one] = chosen.as_slice()
+            && one.entry.folder
+        {
+            let to = Location::Folder(one.path.clone());
+            return self.go(to, true);
+        }
+        let files = chosen.iter().filter(|s| !s.entry.folder);
+        let files: Vec<OsString> = files.map(|s| s.path.clone().into()).collect();
+        for file in files {
+            self.launch(OsStr::new("xdg-open"), &[file]);
+        }
+    }
+
+    fn run_own(&mut self, n: usize) {
+        let Some(own) = self.config.actions.get(n).cloned() else {
+            return;
+        };
+        let chosen = self.chosen_paths();
+        let mut args = Vec::new();
+        for word in &own.run[1..] {
+            if word == "{}" {
+                args.extend(chosen.iter().map(|p| p.clone().into_os_string()));
+            } else {
+                args.push(word.into());
+            }
+        }
+        self.launch(OsStr::new(&own.run[0]), &args);
+    }
+
+    fn take(&mut self, cut: bool) {
+        let chosen = self.chosen_paths();
+        if chosen.is_empty() || self.at == Location::Trash {
+            return;
+        }
+        let uris: String = chosen.iter().map(|p| names::to_uri(p) + "\r\n").collect();
+        if let Err(e) = put_on_clipboard("text/uri-list", &uris) {
+            return self.fail(&format!("wl-copy: {}", work::reason(&e)));
+        }
+        self.cut = if cut { chosen } else { Vec::new() };
+        self.fill();
+    }
+
+    fn paste(&mut self) {
+        let Location::Folder(into) = self.at.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            let from = files_on_clipboard();
+            later(move |app| {
+                if from.is_empty() {
+                    return app.fail("There are no files to paste");
+                }
+                // Only what was cut here, and is still what is there.
+                let kind = if from == app.cut {
+                    app.cut.clear();
+                    Kind::Move
+                } else {
+                    Kind::Copy
+                };
+                app.queue(Job::Transfer { kind, from, into });
+            });
+        });
+    }
+
+    fn sort_by(&mut self, id: &str) {
+        let now = self.here().sort;
+        if show::id(now.by) == id {
+            self.keep(&["sort", "descending"], !now.descending);
+        } else {
+            self.keep(&["sort", "by"], id.to_owned());
+        }
+        self.read();
+    }
+
+    /// Another width while dragging, or below 0 once it is let go.
+    fn widen(&mut self, id: &str, width: f32) {
+        let columns = self.window.get_columns();
+        let at = columns.iter().position(|c| c.id == id);
+        let Some((at, mut column)) = at.and_then(|at| Some((at, columns.row_data(at)?))) else {
+            return;
+        };
+        if width < 0.0 {
+            let width = column.width.round() as i64;
+            return self.keep(&["widths", id], width);
+        }
+        let width = width.clamp(50.0, 600.0);
+        self.window
+            .set_fixed(self.window.get_fixed() + width - column.width);
+        column.width = width;
+        columns.set_row_data(at, column);
+    }
+
+    fn typed(&mut self, text: &str) {
+        self.window.set_writing(false);
+        let path = match text.trim().strip_prefix('~') {
+            Some(rest) => self.home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(text.trim()),
+        };
+        let path = match &self.at {
+            Location::Folder(at) => at.join(path),
+            Location::Trash => path,
+        };
+        if path.is_dir() {
+            self.go(Location::Folder(path), true);
+        } else {
+            self.fail("There is no such folder");
+        }
+    }
+
+    fn stop_typing(&mut self) {
+        self.window.set_writing(false);
+        self.window.set_finding(false);
+        self.window.set_found("".into());
+        self.window.invoke_take_keys();
+        self.find.clear();
+        self.fill();
+    }
+
+    // Work on files
+
+    fn queue(&mut self, job: Job) {
+        let nothing = match &job {
+            Job::Transfer { from: all, .. } | Job::Trash(all) | Job::Erase(all) => all.is_empty(),
+            Job::Restore(all) | Job::EraseItems(all) => all.is_empty(),
+            Job::Undo(_) => false,
+        };
+        if !nothing {
+            self.jobs.push_back(job);
+            self.next_job();
+        }
+    }
+
+    fn next_job(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(job) = self.jobs.pop_front() else {
+            return;
+        };
+        let Some(trash) = self.trash.clone() else {
+            return self.fail("There is no home folder for the trash");
+        };
+        let title = job.title();
+        let running = work::start(job, trash, |said| later(move |app| app.hear(said)));
+        self.running = Some((running, title));
+    }
+
+    fn hear(&mut self, said: Said) {
+        match said {
+            Said::Progress(now) => {
+                let Some((_, title)) = &self.running else {
+                    return;
+                };
+                let (text, part) = if now.all_bytes > 0 {
+                    let (done, all) = (show::size(now.bytes), show::size(now.all_bytes));
+                    let part = now.bytes as f32 / now.all_bytes as f32;
+                    (format!("{title}: {done} of {all}"), part)
+                } else {
+                    let part = now.files as f32 / now.all_files.max(1) as f32;
+                    ((*title).to_owned(), part)
+                };
+                self.window.set_job(text.into());
+                self.window.set_part(part);
+            }
+            Said::Asks(question) if self.closing => self.reply_stop(&question),
+            Said::Asks(question) => self.ask_about(question),
+            Said::Done {
+                steps,
+                problems,
+                undone,
+            } => {
+                self.running = None;
+                self.window.set_job("".into());
+                if self.closing {
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                if matches!(self.asked, Some(Asked::Close)) {
+                    self.close_question();
+                }
+                if !undone && !steps.is_empty() {
+                    self.done.push(steps);
+                }
+                self.read();
+                self.next_job();
+                if let Some(first) = problems.first() {
+                    let name = first.path.file_name().unwrap_or(first.path.as_os_str());
+                    let more = match problems.len() {
+                        1 => String::new(),
+                        n => format!(", and {} more", n - 1),
+                    };
+                    let why = work::reason(&first.error);
+                    let text = format!("{}: {why}{more}", name.to_string_lossy());
+                    self.ask(
+                        Asked::Close,
+                        "Not everything worked",
+                        &text,
+                        None,
+                        false,
+                        vec![primary("stay", "Close")],
+                    );
+                }
+            }
+        }
+    }
+
+    fn reply_stop(&self, question: &Question) {
+        if let Some((running, _)) = &self.running {
+            let reply = match question {
+                Question::Clash(_) => Reply::Clash(Answer::Stop),
+                Question::Trouble(..) => Reply::Trouble(Trouble::Stop),
+            };
+            running.reply(reply, false);
+        }
+    }
+
+    fn ask_about(&mut self, question: Question) {
+        let name = |p: &Path| {
+            let name = p.file_name().unwrap_or(p.as_os_str());
+            name.to_string_lossy().into_owned()
+        };
+        match question {
+            Question::Clash(clash) => {
+                let folder = clash.to.parent().map(name).unwrap_or_default();
+                let title = format!("\u{201c}{}\u{201d} is already in {folder}", name(&clash.to));
+                let about = |p: &Path| {
+                    let found = p.symlink_metadata().ok()?;
+                    let when = found.modified().ok().map(|t| show::time(t, Local::now()));
+                    let size = if found.is_dir() {
+                        "folder".into()
+                    } else {
+                        show::size(found.len())
+                    };
+                    Some(format!("{size}, {}", when.unwrap_or_default()))
+                };
+                let text = format!(
+                    "There: {}\nNew: {}\nWhat is replaced goes to the trash.",
+                    about(&clash.to).unwrap_or_default(),
+                    about(&clash.from).unwrap_or_default()
+                );
+                let mut choices = vec![
+                    primary("both", "Keep both"),
+                    choice("replace", "Replace"),
+                    choice("skip", "Skip"),
+                    choice("", "Stop"),
+                ];
+                if clash.folders {
+                    choices[0].primary = false;
+                    choices.insert(0, primary("merge", "Merge"));
+                }
+                self.ask(Asked::Work(true), &title, &text, None, true, choices);
+            }
+            Question::Trouble(path, why) => {
+                let title = format!("Trouble with \u{201c}{}\u{201d}", name(&path));
+                let choices = vec![
+                    primary("retry", "Try again"),
+                    choice("skip", "Skip"),
+                    choice("", "Stop"),
+                ];
+                self.ask(Asked::Work(false), &title, &why, None, true, choices);
+            }
+        }
+    }
+
+    // Questions
+
+    fn ask(
+        &mut self,
+        about: Asked,
+        title: &str,
+        text: &str,
+        field: Option<(String, i32)>,
+        many: bool,
+        choices: Vec<Choice>,
+    ) {
+        // Work that waits for an answer goes on once this one has been given.
+        if let Some(Asked::Work(clash)) = self.asked {
+            self.reply("", clash, false);
+        }
+        self.asked = Some(about);
+        let w = &self.window;
+        // Made anew, or it would keep what was written in the last one.
+        w.set_asking(false);
+        w.set_menu_open(false);
+        w.set_ask_title(title.into());
+        w.set_ask_text(text.into());
+        w.set_ask_field(field.is_some());
+        let (name, stem) = field.unwrap_or_default();
+        w.set_ask_name(name.into());
+        w.set_ask_stem(stem);
+        w.set_ask_many(many);
+        w.set_ask_choices(list(choices));
+        w.set_asking(true);
+        if !w.get_ask_field() {
+            w.invoke_take_keys();
+        }
+    }
+
+    fn close_question(&mut self) {
+        self.asked = None;
+        self.window.set_asking(false);
+        self.window.invoke_take_keys();
+    }
+
+    fn reply(&self, id: &str, clash: bool, all: bool) {
+        let Some((running, _)) = &self.running else {
+            return;
+        };
+        let reply = if clash {
+            Reply::Clash(match id {
+                "both" => Answer::KeepBoth,
+                "replace" => Answer::Replace,
+                "skip" => Answer::Skip,
+                "merge" => Answer::Merge,
+                _ => Answer::Stop,
+            })
+        } else {
+            Reply::Trouble(match id {
+                "retry" => Trouble::Retry,
+                "skip" => Trouble::Skip,
+                _ => Trouble::Stop,
+            })
+        };
+        running.reply(reply, all);
+    }
+
+    fn answer(&mut self, id: &str, text: &str, all: bool) {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        self.close_question();
+        let made = match asked {
+            Asked::Work(clash) => return self.reply(id, clash, all),
+            Asked::Close if id == "stop" => {
+                self.closing = true;
+                self.jobs.clear();
+                return self.run("stop");
+            }
+            _ if id != "ok" => return,
+            Asked::Close => return,
+            Asked::Erase(job) => return self.queue(job),
+            Asked::Rename(path) => {
+                // Unchanged, or it had letters that cannot be shown.
+                let old = path.file_name().unwrap_or_default().to_string_lossy();
+                if text == old {
+                    return;
+                }
+                rename(&path, OsStr::from_bytes(text.as_bytes()))
+            }
+            Asked::NewFolder(at) => match names::check(OsStr::new(text)) {
+                Ok(()) => make_folder(&at.join(text)),
+                Err(e) => Err(e),
+            },
+        };
+        match made {
+            Ok(step) => {
+                self.wanted = Some(text.into());
+                self.done.push(vec![step]);
+                self.read();
+            }
+            Err(error) => self.fail(&work::reason(&error)),
+        }
+    }
+}
+
+thread_local! {
+    /// What is behind More in the menu.
+    static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
+}
+
+const ALL: [Do; 20] = [
+    Do::Back,
+    Do::Forward,
+    Do::Up,
+    Do::Refresh,
+    Do::Open,
+    Do::NewFolder,
+    Do::Cut,
+    Do::Copy,
+    Do::Paste,
+    Do::Rename,
+    Do::Trash,
+    Do::Erase,
+    Do::Undo,
+    Do::SelectAll,
+    Do::Search,
+    Do::Path,
+    Do::View,
+    Do::Hidden,
+    Do::Terminal,
+    Do::CopyPath,
+];

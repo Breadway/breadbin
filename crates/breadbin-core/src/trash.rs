@@ -41,7 +41,7 @@ pub struct Item {
     pub when: Option<NaiveDateTime>,
 }
 
-fn encode(path: &Path) -> String {
+pub(crate) fn encode(path: &Path) -> String {
     let mut out = String::new();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
@@ -53,7 +53,7 @@ fn encode(path: &Path) -> String {
     out
 }
 
-fn decode(text: &str) -> PathBuf {
+pub(crate) fn decode(text: &str) -> PathBuf {
     let mut out = Vec::new();
     let mut rest = text.as_bytes();
     while let Some((&b, after)) = rest.split_first() {

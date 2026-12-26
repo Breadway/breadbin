@@ -7,6 +7,7 @@ use std::{
 };
 
 use serde::Deserialize;
+pub use toml_edit::Value;
 use toml_edit::{DocumentMut, Item, Table};
 
 use crate::disk::{self, discard, part_in};
@@ -199,8 +200,8 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, OpenWith, Cut, Copy, Paste, Rename, Trash, Extract, Compress, Terminal,
-                CopyPath, Properties,
+                Open, OpenWith, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract, Compress,
+                Terminal, CopyPath, Properties,
             ],
             most: 8,
         }
@@ -250,10 +251,24 @@ const KEYS: [(Act, &str); 19] = [
     (Act::Hidden, "Ctrl+H"),
 ];
 
+/// In one line, and without every other word it could have been.
+fn explain(text: &str, error: &toml::de::Error) -> String {
+    let why = error
+        .message()
+        .split(", expected")
+        .next()
+        .unwrap_or_default();
+    let why = why.replace('\n', " ").replace('`', "\"");
+    let before = error.span().and_then(|span| text.get(..span.start));
+    before.map_or(why.clone(), |before| {
+        format!("line {}: {why}", before.matches('\n').count() + 1)
+    })
+}
+
 impl Config {
     /// Read settings, or say what is wrong with them and where.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|e| e.to_string().trim().to_owned())?;
+        let config: Self = toml::from_str(text).map_err(|e| explain(text, &e))?;
         config.check()?;
         Ok(config)
     }
@@ -319,11 +334,7 @@ impl Config {
 
 /// Change one setting in the text of the file. Everything else stays as it
 /// was written, comments too. Fails if the result would be wrong.
-pub fn change(
-    text: &str,
-    path: &[&str],
-    value: impl Into<toml_edit::Value>,
-) -> Result<String, String> {
+pub fn change(text: &str, path: &[&str], value: impl Into<Value>) -> Result<String, String> {
     let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
     let (last, tables) = path.split_last().ok_or("there is no setting to change")?;
     let mut at: &mut dyn toml_edit::TableLike = file.as_table_mut();

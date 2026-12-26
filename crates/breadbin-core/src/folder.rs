@@ -23,17 +23,13 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn read(entry: &fs::DirEntry) -> io::Result<Self> {
-        let own = entry.metadata()?;
+    /// `name` is what it is shown as.
+    pub fn read(path: &Path, name: OsString) -> io::Result<Self> {
+        let own = path.symlink_metadata()?;
         let link = own.is_symlink();
-        let there = if link {
-            fs::metadata(entry.path()).ok()
-        } else {
-            None
-        };
+        let there = if link { fs::metadata(path).ok() } else { None };
         let broken = link && there.is_none();
         let found = there.unwrap_or(own);
-        let name = entry.file_name();
         Ok(Self {
             folder: found.is_dir(),
             hidden: name.as_encoded_bytes().starts_with(b"."),
@@ -59,7 +55,7 @@ impl Entry {
 pub fn read(folder: &Path) -> io::Result<Vec<Entry>> {
     let mut all = Vec::new();
     for entry in fs::read_dir(folder)? {
-        match entry.and_then(|e| Entry::read(&e)) {
+        match entry.and_then(|e| Entry::read(&e.path(), e.file_name())) {
             Ok(entry) => all.push(entry),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
