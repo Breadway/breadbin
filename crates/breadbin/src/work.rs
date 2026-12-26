@@ -19,6 +19,8 @@ use breadbin_core::{
     transfer, undo,
 };
 
+use serde_json::{Value, json};
+
 #[derive(Debug, Clone)]
 pub enum Job {
     Transfer {
@@ -37,6 +39,28 @@ pub enum Job {
 }
 
 impl Job {
+    /// The event for when it is done, and what is in it.
+    pub fn about(&self) -> (&'static str, Value) {
+        let from = |all: &[Item]| all.iter().map(|i| i.from.clone()).collect::<Vec<_>>();
+        match self {
+            Self::Transfer { kind, from, into } => {
+                let event = if *kind == Kind::Copy {
+                    "copied"
+                } else {
+                    "moved"
+                };
+                (event, json!({ "paths": from, "into": into }))
+            }
+            Self::Trash(all) => ("trashed", json!({ "paths": all })),
+            Self::Erase(all) => ("erased", json!({ "paths": all })),
+            Self::EraseItems(all) => ("erased", json!({ "paths": from(all) })),
+            Self::Restore(all) => ("restored", json!({ "paths": from(all) })),
+            Self::Extract(all, into) => ("extracted", json!({ "paths": all, "into": into })),
+            Self::Compress(all, to) => ("compressed", json!({ "paths": all, "to": to })),
+            Self::Undo(_) => ("undone", json!({})),
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Self::Transfer {

@@ -106,9 +106,9 @@ pub fn usual_width(column: Column) -> u32 {
     }
 }
 
-/// The icon and words of an action, or nothing if this version cannot do it.
-pub fn act(act: Act) -> Option<(&'static str, &'static str, &'static str)> {
-    Some(match act {
+/// What an action is called in the config file, its icon and its words.
+pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
+    match act {
         Act::Back => ("back", "prev", "Back"),
         Act::Forward => ("forward", "next", "Forward"),
         Act::Up => ("up", "arrow", "Up"),
@@ -133,8 +133,10 @@ pub fn act(act: Act) -> Option<(&'static str, &'static str, &'static str)> {
         Act::Extract => ("extract", "box", "Extract here"),
         Act::Compress => ("compress", "box", "Compress"),
         Act::Properties => ("properties", "gear", "Properties"),
-        Act::NewTab | Act::CloseTab => return None,
-    })
+        Act::NewTab => ("new_tab", "pip", "Open in a new tab"),
+        Act::CloseTab => ("close_tab", "x", "Close the tab"),
+        Act::NextTab => ("next_tab", "next", "Next tab"),
+    }
 }
 
 #[cfg(test)]

@@ -84,6 +84,29 @@ pub fn measure(folder: &Path) -> (u64, u64) {
     (files, bytes)
 }
 
+/// Everything below a folder with all these words in its name, in small
+/// letters. `found` is told of each, and says whether to go on. Links are not
+/// followed.
+pub fn search(folder: &Path, words: &[String], hidden: bool, found: &mut dyn FnMut(&Path) -> bool) {
+    // Near ones first.
+    let mut folders = std::collections::VecDeque::from([folder.to_owned()]);
+    while let Some(folder) = folders.pop_front() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with('.') && !hidden {
+                continue;
+            }
+            let path = entry.path();
+            if words.iter().all(|w| name.contains(w.as_str())) && !found(&path) {
+                return;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                folders.push_back(path);
+            }
+        }
+    }
+}
+
 /// Compare names as people do: `2` before `10`, and `b` between `A` and `C`.
 pub fn compare(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
@@ -194,6 +217,32 @@ mod tests {
             (5, "txt".into())
         );
         assert!(read(&at("missing")).is_err());
+    }
+
+    #[test]
+    fn searching_goes_below_and_not_in_circles() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir_all(at("a/Summer trip/deep")).unwrap();
+        fs::create_dir_all(at(".git/summer trip")).unwrap();
+        fs::write(at("a/Summer trip/deep/trip SUMMER.jpg"), "").unwrap();
+        symlink("..", at("a/up")).unwrap();
+        let find = |hidden, most: usize| {
+            let mut all = Vec::new();
+            let words = ["trip", "summer"].map(String::from);
+            search(dir.path(), &words, hidden, &mut |p| {
+                all.push(p.to_owned());
+                all.len() < most
+            });
+            all
+        };
+        let near = [
+            at("a/Summer trip"),
+            at("a/Summer trip/deep/trip SUMMER.jpg"),
+        ];
+        assert_eq!(find(false, 99), near);
+        assert_eq!(find(true, 99).len(), 3);
+        assert_eq!(find(false, 1).len(), 1);
     }
 
     #[test]

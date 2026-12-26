@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Uses breadbin with real key and mouse events. Run test-window.sh."""
 
+import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 HOME = os.environ["HOME"]
@@ -36,6 +39,128 @@ def read(name):
 
 def title():
     return next((w["title"] for w in ask({"request": "state"})["data"]["windows"].values()), None)
+
+
+HEARD = []
+
+
+def breadd():
+    """Stands in for breadd, and remembers what it is told."""
+    folder = os.environ["XDG_RUNTIME_DIR"] + "/bread"
+    os.makedirs(folder, exist_ok=True)
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(folder + "/breadd.sock")
+        s.listen(50)
+        while True:
+            client = s.accept()[0]
+            line = client.makefile().readline()
+            if line:
+                HEARD.append(json.loads(line)["params"])
+                client.sendall(b'{"id":"1","result":{}}\n')
+            client.close()
+
+
+def msg(request, *more, **values):
+    said = subprocess.run([os.environ["BREADBIN"], "msg", *more, json.dumps({"request": request, **values})], capture_output=True, text=True, timeout=15)
+    try:
+        return json.loads(said.stdout)
+    except ValueError:
+        return {"ok": False, "error": said.stderr}
+
+
+def control(keys, app):
+    """Tabs, searching below, the socket and events."""
+    pause = time.sleep
+    state = lambda: msg("state")["data"]
+    at = lambda: state()["at"].get("path")
+    with open(CONFIG, "w") as f:
+        f.write('[[action]]\nname = "Tell"\ntell = "mine"\n[menu]\nentries = ["open"]\n')
+    pause(1)
+
+    # The socket
+    now = state()
+    check("a script can ask what is shown", now["at"] == {"path": TOP} and now["tabs"] == 1, now)
+    folder = os.environ["XDG_RUNTIME_DIR"] + "/breadbin"
+    check("the socket is private", os.stat(folder).st_mode & 0o777 == 0o700 and [os.stat(f"{folder}/{n}").st_mode & 0o777 for n in os.listdir(folder)] == [0o600])
+    check("and a window can be named", msg("state", "--window", str(app.pid))["ok"] and not msg("state", "--window", "1")["ok"])
+    listed = [os.path.basename(f["path"]) for f in msg("list")["data"]]
+    check("it lists files", listed == [n for n in listed if there(n)] and "alpha.txt" in listed, listed)
+    listener = subprocess.Popen([os.environ["BREADBIN"], "msg", '{"request":"subscribe"}'], stdout=subprocess.PIPE, text=True)
+    pause(0.5)
+    HEARD.clear()
+    check("it copies", msg("copy", **{"from": [TOP + "/alpha.txt"], "into": TOP + "/made"})["ok"])
+    until("the copy is there", lambda: there("made/alpha.txt"), 3)
+    pause(0.5)
+    wanted = {"paths": [TOP + "/alpha.txt"], "into": TOP + "/made", "problems": 0}
+    told = [h for h in HEARD if h["kind"] == "bread.bin.copied"]
+    check("breadd is told", told == [{"source": "bin", "kind": "bread.bin.copied", "data": wanted}], HEARD)
+    heard = json.loads(listener.stdout.readline())
+    check("and so is who listens", heard == {"event": "bread.bin.copied", "data": wanted}, heard)
+    listener.kill()
+    msg("copy", **{"from": [TOP + "/alpha.txt"], "into": TOP + "/made"})
+    until("a script sees a question", lambda: (state()["question"] or {}).get("answers") == ["both", "replace", "skip", ""], 3)
+    check("cannot do other things meanwhile", not msg("do", action="undo")["ok"])
+    check("or give another answer", not msg("answer", answer="burn")["ok"])
+    check("and can answer it", msg("answer", answer="both")["ok"])
+    until("as asked", lambda: there("made/alpha (2).txt"), 3)
+    for bad, why in (({"request": "burn"}, "burn"), ({"request": "go", "path": "nowhere"}, "whole path"), ({"request": "go", "path": "/nowhere"}, "no such folder"), ({"request": "trash", "paths": "x"}, "list"), ({"request": "select", "paths": ["/x"]}, "shown")):
+        said = msg(**bad)
+        check(f"a mistake is explained: {why}", not said["ok"] and why in said["error"], said)
+    pause(0.4)
+
+    # Tabs
+    msg("select", paths=[TOP + "/inner"])
+    keys.tap("t", CTRL)
+    pause(0.7)
+    now = state()
+    check("Ctrl+T opens the folder in a tab", now["tabs"] == 2 and now["at"] == {"path": TOP + "/inner"}, now)
+    shot("tabs")
+    keys.click(300, 71)
+    pause(0.6)
+    check("a click goes to the other", at() == TOP, at())
+    msg("go", path=TOP + "/other", tab=True)
+    pause(0.6)
+    check("a script opens tabs too", state()["tabs"] == 3 and at() == TOP + "/other", state())
+    keys.tap("w", CTRL)
+    pause(0.4)
+    keys.tap("w", CTRL)
+    pause(0.6)
+    check("Ctrl+W closes them", state()["tabs"] == 1 and app.poll() is None, state())
+
+    # Searching below
+    msg("go", path=TOP)
+    pause(0.5)
+    keys.tap("f", CTRL)
+    pause(0.4)
+    for c in "deep":
+        keys.tap(c)
+    pause(0.3)
+    keys.tap("\n")
+    until("Enter searches below", lambda: [os.path.basename(f["path"]) for f in msg("list")["data"]] == ["deep.txt"], 4)
+    pause(0.4)
+    shot("found")
+    keys.tap("down")
+    pause(0.3)
+    check("what is found can be chosen", state()["selected"] == [TOP + "/inner/deep.txt"], state()["selected"])
+    keys.click(116, 36)
+    pause(0.6)
+    check("and up goes back to the folder", state()["at"] == {"path": TOP}, state()["at"])
+
+    # An action for Lua
+    HEARD.clear()
+    msg("select", paths=[TOP + "/file2"])
+    keys.move(400, 900)
+    keys.tap("esc")
+    msg("select", paths=[TOP + "/file2"])
+    y = 107 + 34 * [os.path.basename(f["path"]) for f in msg("list")["data"]].index("file2")
+    keys.move(400, y)
+    keys.button(RIGHT, 1)
+    keys.button(RIGHT, 0)
+    pause(0.5)
+    keys.click(430, y + 22 + 32)
+    pause(0.6)
+    mine = [h for h in HEARD if h["kind"] == "bread.bin.action.mine"]
+    check("a menu entry can tell Lua", [h["data"] for h in mine] == [{"paths": [TOP + "/file2"]}], HEARD)
 
 
 def dragging(keys):
@@ -180,6 +305,8 @@ def main():
         f.write(f'#!/bin/sh\necho "$1" >> {HOME}/opened\n')
     os.chmod(HOME + "/bin/xdg-open", 0o755)
     err = open("/tmp/opencode/breadbin.err", "w") if os.path.isdir("/tmp/opencode") else None
+    threading.Thread(target=breadd, daemon=True).start()
+    time.sleep(0.2)
     begun = time.monotonic()
     app = subprocess.Popen([os.environ["BREADBIN"], TOP], env=env, stderr=err)
     smoke.apps.append(app)
@@ -316,6 +443,7 @@ def main():
 
     dragging(keys)
     more(keys)
+    control(keys, app)
 
     # A very full folder
     os.makedirs(TOP + "/full")
@@ -345,6 +473,7 @@ def main():
     print(f"      memory {int(pss.split()[1]) / 1024:.0f} MB")
     smoke.do("close")
     until("it closes", lambda: app.poll() is not None, 4)
+    check("and takes its socket along", os.listdir(os.environ["XDG_RUNTIME_DIR"] + "/breadbin") == [])
     check("without a mistake", app.returncode == 0, app.returncode)
 
 

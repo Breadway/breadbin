@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
+    sync::atomic::Ordering::Relaxed,
     thread,
 };
 
@@ -24,6 +25,7 @@ use breadbin_core::{
     rename,
 };
 use chrono::Local;
+use serde_json::{Value, json};
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel,
     platform::{Key, PointerEventButton, WindowEvent},
@@ -33,7 +35,7 @@ use crate::{
     Act, Choice, Column, Files, Place, Row, Theme,
     drag::{Drags, Moved},
     keys::{self, Press},
-    look, show,
+    look, show, talk,
     thumbs::{self, Thumbs},
     watch::Watch,
     work::{self, Job, Question, Reply, Running, Said},
@@ -60,7 +62,18 @@ fn later(work: impl FnOnce(&mut App) + Send + 'static) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Location {
     Folder(PathBuf),
+    /// What was found below a folder.
+    Found(PathBuf, String),
     Trash,
+}
+
+/// A tab that is not shown now.
+#[derive(Debug, Clone)]
+struct Tab {
+    at: Location,
+    back: Vec<Location>,
+    forward: Vec<Location>,
+    current: Option<OsString>,
 }
 
 /// How the sidebar and history name the trash.
@@ -94,6 +107,11 @@ struct App {
     at: Location,
     back: Vec<Location>,
     forward: Vec<Location>,
+    /// Every tab. The one that is shown is only brought up to date when left.
+    tabs: Vec<Tab>,
+    tab: usize,
+    /// Stops a search that is still going on.
+    looking: std::sync::Arc<std::sync::atomic::AtomicU64>,
     all: Vec<Shown>,
     /// The ones that are not hidden or filtered out, by their place in `all`.
     seen: Vec<usize>,
@@ -116,6 +134,8 @@ struct App {
     cut: Vec<PathBuf>,
     jobs: VecDeque<Job>,
     running: Option<(Running, &'static str)>,
+    /// What the work is, for those who listen.
+    about: (&'static str, serde_json::Value),
     asked: Option<Asked>,
     closing: bool,
     done: Vec<Vec<Step>>,
@@ -213,6 +233,38 @@ fn files_on_clipboard() -> Vec<PathBuf> {
     text.lines().filter_map(names::from_uri).collect()
 }
 
+/// The most that a search shows.
+const FOUND: usize = 2000;
+
+/// Look below a folder, by name and then by what files are about.
+fn find(at: &Path, words: &str, hidden: bool, go_on: &dyn Fn() -> bool) -> Vec<Shown> {
+    let mut paths = Vec::new();
+    let small: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+    folder::search(at, &small, hidden, &mut |path| {
+        paths.push(path.to_owned());
+        paths.len() < FOUND && go_on()
+    });
+    for path in talk::by_meaning(words, at) {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let shown = |path: PathBuf| {
+        // Where it is says more than its name alone.
+        let name = path
+            .strip_prefix(at)
+            .unwrap_or(&path)
+            .as_os_str()
+            .to_owned();
+        Some(Shown {
+            entry: Entry::read(&path, name).ok()?,
+            path,
+            item: None,
+        })
+    };
+    paths.into_iter().filter_map(shown).collect()
+}
+
 pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let home = env::var_os("HOME")
         .map(PathBuf::from)
@@ -241,6 +293,9 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         home,
         back: Vec::new(),
         forward: Vec::new(),
+        tabs: Vec::new(),
+        tab: 0,
+        looking: std::sync::Arc::default(),
         all: Vec::new(),
         seen: Vec::new(),
         selected: BTreeSet::new(),
@@ -258,6 +313,7 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         cut: Vec::new(),
         jobs: VecDeque::new(),
         running: None,
+        about: ("", serde_json::Value::Null),
         asked: None,
         closing: false,
         done: Vec::new(),
@@ -284,6 +340,12 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     if !app.knead {
         look::from_wallpaper(&app.window);
     }
+    let answer =
+        |request| talk::reply_to(|to| later(move |app| drop(to.send(app.asked_for(&request)))));
+    if let Err(error) = talk::listen(answer) {
+        eprintln!("breadbin: no socket for scripts: {error}");
+    }
+    app.tabs.push(app.as_tab());
     // Watched even before there is a file in it.
     let config = config_path();
     let folders = [
@@ -337,6 +399,7 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         move || timer.stop(),
     );
     slint::run_event_loop()?;
+    talk::hang_up();
     // Without closing the display, which another thread is still reading.
     std::process::exit(0);
 }
@@ -400,6 +463,9 @@ fn connect(window: &Files) {
             app.fill();
         });
     });
+    act.on_deeper(|text| with(|app| app.search(&text)));
+    act.on_tab(|n| with(|app| app.show_tab(n as usize)));
+    act.on_close_tab(|n| with(|app| app.close_tab(n as usize)));
     act.on_typed(|text| with(|app| app.typed(&text)));
     act.on_answer(|id, text, all| with(|app| app.answer(&id, &text, all)));
     act.on_cancel(|| with(App::stop_typing));
@@ -461,7 +527,7 @@ impl App {
     fn here(&self) -> Config {
         match &self.at {
             Location::Folder(path) => self.config.in_folder(path, &self.home),
-            Location::Trash => self.config.clone(),
+            Location::Found(..) | Location::Trash => self.config.clone(),
         }
     }
 
@@ -482,7 +548,7 @@ impl App {
                 };
                 name == *at && has
             }),
-            Location::Trash => None,
+            Location::Found(..) | Location::Trash => None,
         };
         let own = own.map(|(name, _)| name.clone());
         let mut whole: Vec<&str> = own.iter().flat_map(|n| ["folder", n.as_str()]).collect();
@@ -549,19 +615,22 @@ impl App {
         let choices = |acts: &[Do]| {
             // The path is always in the middle.
             let acts = acts.iter().filter(|a| **a != Do::Path);
-            let choices = acts.filter_map(|act| {
-                let (id, icon, text) = show::act(*act)?;
+            let choices = acts.map(|act| {
+                let (id, icon, text) = show::act(*act);
                 let enabled = match act {
                     Do::Back => !self.back.is_empty(),
                     Do::Forward => !self.forward.is_empty(),
-                    Do::Up => matches!(&self.at, Location::Folder(p) if p.parent().is_some()),
+                    Do::Up => match &self.at {
+                        Location::Folder(at) => at.parent().is_some(),
+                        at => matches!(at, Location::Found(..)),
+                    },
                     _ => true,
                 };
-                Some(Choice {
+                Choice {
                     icon: icon.into(),
                     enabled,
                     ..choice(id, text)
-                })
+                }
             });
             list(choices.collect())
         };
@@ -676,6 +745,10 @@ impl App {
         }
         let (title, path) = match &self.at {
             Location::Trash => ("Trash".into(), "Trash".into()),
+            Location::Found(at, words) => {
+                let title = format!("\u{201c}{words}\u{201d}");
+                (title.into(), at.to_string_lossy())
+            }
             Location::Folder(path) => {
                 if let Some(watch) = &mut self.watch {
                     watch.follow(path, &self.always);
@@ -687,7 +760,11 @@ impl App {
         self.window.set_folder_title(title.as_ref().into());
         self.window.set_path(path.as_ref().into());
         self.dress();
+        self.fill_tabs();
         self.read();
+        if moved {
+            talk::tell("opened", self.place());
+        }
     }
 
     /// Read the folder away from the window, which may take a while.
@@ -695,7 +772,11 @@ impl App {
         self.turn += 1;
         self.reading = true;
         let (turn, at) = (self.turn, self.at.clone());
-        let (trash, sort) = (self.trash.clone(), self.here().sort);
+        let here = self.here();
+        let (trash, sort, hidden) = (self.trash.clone(), here.sort, here.hidden);
+        // Any search before this one stops.
+        self.looking.store(turn, Relaxed);
+        let looking = self.looking.clone();
         thread::spawn(move || {
             let found = match &at {
                 Location::Folder(path) => folder::read(path).map(|mut all| {
@@ -707,6 +788,10 @@ impl App {
                     };
                     all.into_iter().map(shown).collect::<Vec<_>>()
                 }),
+                Location::Found(at, words) => {
+                    let go_on = || looking.load(Relaxed) == turn;
+                    Ok(find(at, words, hidden, &go_on))
+                }
                 Location::Trash => {
                     let items = trash.map(|t| t.list()).unwrap_or_default().into_iter();
                     let shown = |item: Item| {
@@ -889,10 +974,12 @@ impl App {
     fn tell(&self) {
         let w = &self.window;
         let empty = match (&self.at, self.find.is_empty()) {
+            (Location::Found(..), _) if self.reading => "Searching\u{2026}",
             _ if self.reading => "",
             _ if !self.problem.is_empty() => &self.problem,
             (_, false) => "Nothing here has that in its name.",
             (Location::Trash, _) => "The trash is empty.",
+            (Location::Found(..), _) => "Nothing was found.",
             _ if !self.all.is_empty() => "Everything in here is hidden.",
             _ => "This folder is empty.",
         };
@@ -920,6 +1007,270 @@ impl App {
         };
         w.set_status(status.into());
         w.set_warn(!self.config_problem.is_empty() || !self.problem.is_empty());
+    }
+
+    // Tabs
+
+    fn as_tab(&self) -> Tab {
+        Tab {
+            at: self.at.clone(),
+            back: self.back.clone(),
+            forward: self.forward.clone(),
+            current: self
+                .current
+                .and_then(|i| Some(self.get(i)?.entry.name.clone())),
+        }
+    }
+
+    fn fill_tabs(&mut self) {
+        let now = self.as_tab();
+        if let Some(tab) = self.tabs.get_mut(self.tab) {
+            *tab = now;
+        }
+        let title = |tab: &Tab| match &tab.at {
+            Location::Folder(at) => at
+                .file_name()
+                .unwrap_or(at.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            Location::Found(_, words) => format!("\u{201c}{words}\u{201d}"),
+            Location::Trash => "Trash".into(),
+        };
+        let titles = self.tabs.iter().map(|t| title(t).into());
+        self.window
+            .set_tabs(list(titles.collect::<Vec<SharedString>>()));
+        self.window.set_tab(self.tab as i32);
+    }
+
+    /// The chosen folder in a new tab, or this one again.
+    fn new_tab(&mut self) {
+        let chosen = self.chosen();
+        let at = match chosen.as_slice() {
+            [one] if one.entry.folder && one.item.is_none() => Location::Folder(one.path.clone()),
+            _ => self.at.clone(),
+        };
+        self.open_tab(at);
+    }
+
+    fn open_tab(&mut self, at: Location) {
+        let tab = Tab {
+            at,
+            back: Vec::new(),
+            forward: Vec::new(),
+            current: None,
+        };
+        self.tabs.insert(self.tab + 1, tab);
+        self.show_tab(self.tab + 1);
+    }
+
+    fn show_tab(&mut self, n: usize) {
+        if n >= self.tabs.len() || n == self.tab {
+            return;
+        }
+        self.tabs[self.tab] = self.as_tab();
+        self.come_to(n);
+    }
+
+    fn come_to(&mut self, n: usize) {
+        let tab = self.tabs[n].clone();
+        self.tab = n;
+        (self.back, self.forward) = (tab.back, tab.forward);
+        // Read again even if it is the same folder.
+        self.turn = 0;
+        self.go(tab.at, false);
+        self.wanted = tab.current;
+        self.window.invoke_take_keys();
+    }
+
+    /// The last one closes the window.
+    fn close_tab(&mut self, n: usize) {
+        if self.tabs.len() < 2 {
+            self.window
+                .window()
+                .dispatch_event(WindowEvent::CloseRequested);
+            return;
+        }
+        if n >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(n);
+        if n == self.tab {
+            self.come_to(n.min(self.tabs.len() - 1));
+        } else {
+            self.tab -= usize::from(n < self.tab);
+            self.fill_tabs();
+        }
+    }
+
+    fn search(&mut self, text: &str) {
+        let words = text.trim();
+        let at = match &self.at {
+            Location::Folder(at) | Location::Found(at, _) => at.clone(),
+            Location::Trash => return,
+        };
+        if !words.is_empty() {
+            self.go(Location::Found(at, words.to_owned()), true);
+        }
+    }
+
+    // Scripts
+
+    fn place(&self) -> Value {
+        match &self.at {
+            Location::Folder(at) => json!({ "path": at }),
+            Location::Found(at, words) => json!({ "path": at, "search": words }),
+            Location::Trash => json!({ "trash": true }),
+        }
+    }
+
+    fn state(&self) -> Value {
+        let names = |all: &[&Shown]| -> Vec<String> {
+            all.iter()
+                .map(|s| s.path.to_string_lossy().into_owned())
+                .collect()
+        };
+        let question = self.asked.is_some().then(|| {
+            let choices = self.window.get_ask_choices();
+            let ids: Vec<String> = choices.iter().map(|c| c.id.to_string()).collect();
+            json!({ "title": self.window.get_ask_title().as_str(),
+                "text": self.window.get_ask_text().as_str(), "answers": ids })
+        });
+        let job = self
+            .running
+            .as_ref()
+            .map(|(_, title)| json!({ "title": title, "done": self.window.get_part() }));
+        json!({ "window": std::process::id(), "at": self.place(), "tab": self.tab,
+            "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
+            "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
+            "job": job, "question": question, "undo": self.done.len() })
+    }
+
+    /// Answer a script.
+    fn asked_for(&mut self, request: &Value) -> Value {
+        match self.carry_out(request) {
+            Ok(Value::Null) => json!({ "ok": true }),
+            Ok(data) => json!({ "ok": true, "data": data }),
+            Err(why) => json!({ "ok": false, "error": why }),
+        }
+    }
+
+    fn carry_out(&mut self, request: &Value) -> Result<Value, String> {
+        let text = |key: &str| {
+            let text = request[key].as_str();
+            text.ok_or_else(|| format!("{key} is missing, or is not text"))
+        };
+        let path = |text: &str| {
+            let path = match text.strip_prefix('~') {
+                Some(rest) => self.home.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(text),
+            };
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err(format!("{text} has to be a whole path"))
+            }
+        };
+        let paths = |key: &str| -> Result<Vec<PathBuf>, String> {
+            let all = request[key].as_array();
+            let all = all.ok_or_else(|| format!("{key} must be a list of paths"))?;
+            let all = all
+                .iter()
+                .map(|p| path(p.as_str().ok_or("a path must be text")?));
+            all.collect()
+        };
+        match text("request")? {
+            "state" => return Ok(self.state()),
+            "list" => {
+                let all = self.seen.iter().map(|i| &self.all[*i]).map(|s| {
+                    json!({ "path": s.path, "folder": s.entry.folder, "size": s.entry.size,
+                        "modified": thumbs::seconds(s.entry.modified) })
+                });
+                return Ok(all.collect());
+            }
+            "do" => {
+                let id = text("action")?;
+                let act = ALL.iter().find(|a| show::act(**a).0 == id);
+                let act = *act.ok_or_else(|| format!("there is no action called {id}"))?;
+                if self.asked.is_some() {
+                    return Err("there is a question to answer first".into());
+                }
+                self.act(act);
+            }
+            "go" => {
+                let to = match text("path")? {
+                    TRASH => Location::Trash,
+                    text => Location::Folder(path(text)?),
+                };
+                if matches!(&to, Location::Folder(at) if !at.is_dir()) {
+                    return Err("there is no such folder".into());
+                }
+                if request["tab"] == true {
+                    self.open_tab(to);
+                } else {
+                    self.go(to, true);
+                }
+            }
+            "search" => self.search(text("text")?),
+            "select" => {
+                let wanted = paths("paths")?;
+                let seen = self.seen.iter().map(|i| &self.all[*i].path);
+                let known: BTreeSet<OsString> = seen
+                    .filter(|p| wanted.contains(p))
+                    .map(|p| p.clone().into())
+                    .collect();
+                if known.len() != wanted.len() {
+                    return Err("not all of them are shown here".into());
+                }
+                self.selected = known;
+                self.mark();
+            }
+            kind @ ("copy" | "move") => {
+                let (from, into) = (paths("from")?, path(text("into")?)?);
+                let kind = if kind == "copy" {
+                    Kind::Copy
+                } else {
+                    Kind::Move
+                };
+                self.queue(Job::Transfer { kind, from, into });
+            }
+            "trash" => {
+                let all = paths("paths")?;
+                self.queue(Job::Trash(all));
+            }
+            "extract" => {
+                let (all, into) = (paths("paths")?, path(text("into")?)?);
+                self.queue(Job::Extract(all, into));
+            }
+            "compress" => {
+                let (all, to) = (paths("paths")?, path(text("to")?)?);
+                self.queue(Job::Compress(all, to));
+            }
+            "rename" => {
+                let step = rename(&path(text("path")?)?, OsStr::new(text("name")?));
+                self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
+                self.read();
+            }
+            "new_folder" => {
+                let step = make_folder(&path(text("path")?)?);
+                self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
+                self.read();
+            }
+            "answer" => {
+                let id = text("answer")?.to_owned();
+                let choices = self.window.get_ask_choices();
+                if self.asked.is_none() {
+                    return Err("there is no question".into());
+                }
+                if !choices.iter().any(|c| c.id == id.as_str()) {
+                    return Err(format!("{id:?} is not one of the answers"));
+                }
+                let name = self.window.get_ask_name();
+                let written = request["text"].as_str().unwrap_or(&name).to_owned();
+                self.answer(&id, &written, request["all"] == true);
+            }
+            other => return Err(format!("there is no request called {other}")),
+        }
+        Ok(Value::Null)
     }
 
     // Selecting
@@ -1082,19 +1433,20 @@ impl App {
                 Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
                 Do::Rename => chosen.len() == 1,
                 Do::OpenWith => some && chosen.iter().all(|s| !s.entry.folder),
-                Do::Compress => some,
+                Do::Compress => some && matches!(self.at, Location::Folder(_)),
+                Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
                 Do::Extract => some && chosen.iter().all(|s| archive::is_archive(&s.path)),
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 _ => true,
             };
             let usual = self.config.menu.entries.iter().filter(|a| fits(a));
-            entries.extend(usual.filter_map(|act| {
-                let (id, icon, text) = show::act(*act)?;
-                Some(Choice {
+            entries.extend(usual.map(|act| {
+                let (id, icon, text) = show::act(*act);
+                Choice {
                     icon: icon.into(),
                     alarm: *act == Do::Erase,
                     ..choice(id, text)
-                })
+                }
             }));
             for (n, own) in self.config.actions.iter().enumerate() {
                 let is = |s: &&Shown| {
@@ -1131,7 +1483,7 @@ impl App {
     // Doing things
 
     fn run(&mut self, id: &str) {
-        let known = |act: &Do| show::act(*act).is_some_and(|(name, ..)| name == id);
+        let known = |act: &Do| show::act(*act).0 == id;
         if let Some(act) = ALL.iter().find(|a| known(a)) {
             return self.act(*act);
         }
@@ -1188,7 +1540,9 @@ impl App {
                 }
             }
             Do::Up => {
-                if let Location::Folder(at) = &self.at
+                if let Location::Found(at, _) = &self.at {
+                    self.go(Location::Folder(at.clone()), true);
+                } else if let Location::Folder(at) = &self.at
                     && let Some(up) = at.parent()
                 {
                     self.wanted = at.file_name().map(Into::into);
@@ -1281,6 +1635,9 @@ impl App {
                 );
             }
             Do::Properties => self.properties(),
+            Do::NewTab => self.new_tab(),
+            Do::CloseTab => self.close_tab(self.tab),
+            Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
             Do::Undo => {
                 if self.running.is_none()
                     && let Some(steps) = self.done.pop()
@@ -1331,7 +1688,7 @@ impl App {
 
     fn launch(&mut self, program: &OsStr, args: &[OsString]) {
         let folder = match &self.at {
-            Location::Folder(at) => at.clone(),
+            Location::Folder(at) | Location::Found(at, _) => at.clone(),
             Location::Trash => self.home.clone(),
         };
         if let Err(error) = launch(program, args, &folder) {
@@ -1447,6 +1804,9 @@ impl App {
             return;
         };
         let chosen = self.chosen_paths();
+        if let Some(tell) = &own.tell {
+            return talk::tell(&format!("action.{tell}"), json!({ "paths": chosen }));
+        }
         let mut args = Vec::new();
         for word in &own.run[1..] {
             if word == "{}" {
@@ -1528,7 +1888,7 @@ impl App {
             None => PathBuf::from(text.trim()),
         };
         let path = match &self.at {
-            Location::Folder(at) => at.join(path),
+            Location::Folder(at) | Location::Found(at, _) => at.join(path),
             Location::Trash => path,
         };
         if path.is_dir() {
@@ -1625,7 +1985,7 @@ impl App {
         let into = match into {
             // Something of another program's is not taken away from it.
             Location::Trash if ours => return self.queue(Job::Trash(from)),
-            Location::Trash => return,
+            Location::Trash | Location::Found(..) => return,
             Location::Folder(into) => into,
         };
         if from.is_empty() || ours && from.iter().all(|p| p.parent() == Some(&into)) {
@@ -1684,8 +2044,10 @@ impl App {
             return self.fail("There is no home folder for the trash");
         };
         let title = job.title();
+        let about = job.about();
         let running = work::start(job, trash, |said| later(move |app| app.hear(said)));
         self.running = Some((running, title));
+        self.about = about;
     }
 
     fn hear(&mut self, said: Said) {
@@ -1714,6 +2076,9 @@ impl App {
             } => {
                 self.running = None;
                 self.window.set_job("".into());
+                let (event, mut data) = std::mem::take(&mut self.about);
+                data["problems"] = json!(problems.len());
+                talk::tell(event, data);
                 if self.closing {
                     let _ = slint::quit_event_loop();
                     return;
@@ -1918,7 +2283,10 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 24] = [
+const ALL: [Do; 27] = [
+    Do::NewTab,
+    Do::CloseTab,
+    Do::NextTab,
     Do::OpenWith,
     Do::Extract,
     Do::Compress,
