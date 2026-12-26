@@ -4,9 +4,9 @@ use std::{
     env, fs,
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use breadbin_core::{Answer, Clash, Kind, Trash, Watcher, transfer};
@@ -38,6 +38,7 @@ fn victim() {
     };
     let into = PathBuf::from(env::var_os("BREADBIN_INTO").unwrap());
     let trash = Trash::at(top.join("Trash")).with_top(into.clone());
+    fs::write(top.join("started"), "").unwrap();
     transfer(Kind::Move, &[top.join("from")], &into, &trash, &mut Replace);
 }
 
@@ -63,36 +64,65 @@ fn holds(folder: &Path, wanted: &[u8]) -> bool {
         })
 }
 
+/// Files to move, some of which are there already, and the folder they go to.
+fn prepare(dir: &Path, far: &Path, to_far: bool) -> PathBuf {
+    // To another disk, and within one, where it replaces files as well.
+    let into = if to_far {
+        far.to_owned()
+    } else {
+        dir.join("into")
+    };
+    let from = dir.join("from");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir_all(into.join("from")).unwrap();
+    for n in 0..FILES {
+        fs::write(from.join(n.to_string()), contents(n)).unwrap();
+    }
+    for n in 0..FILES / 2 {
+        fs::write(into.join("from").join(n.to_string()), format!("old {n}")).unwrap();
+    }
+    into
+}
+
+/// Start moving in another process, and return once it is about to.
+fn start(dir: &Path, into: &Path) -> Child {
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "victim"])
+        .env("BREADBIN_VICTIM", dir)
+        .env("BREADBIN_INTO", into)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !dir.join("started").exists() {
+        assert!(child.try_wait().unwrap().is_none(), "it did not start");
+        sleep(Duration::from_micros(50));
+    }
+    child
+}
+
+/// How long it takes on this computer when nobody disturbs it.
+fn undisturbed(to_far: bool) -> Duration {
+    let dir = tempfile::tempdir().unwrap();
+    let far = tempfile::tempdir_in("/dev/shm").unwrap();
+    let into = prepare(dir.path(), far.path(), to_far);
+    let mut child = start(dir.path(), &into);
+    let begun = Instant::now();
+    assert!(child.wait().unwrap().success());
+    begun.elapsed()
+}
+
 #[test]
 fn being_killed_loses_nothing() {
     let mut killed = 0;
+    let whole = [undisturbed(false), undisturbed(true)];
     for round in 0..40 {
         let dir = tempfile::tempdir().unwrap();
         let far = tempfile::tempdir_in("/dev/shm").unwrap();
-        // To another disk, and within one, where it replaces files as well.
-        let into = if round % 2 == 0 {
-            far.path().to_owned()
-        } else {
-            dir.path().join("into")
-        };
-        let from = dir.path().join("from");
-        fs::create_dir(&from).unwrap();
-        fs::create_dir_all(into.join("from")).unwrap();
-        for n in 0..FILES {
-            fs::write(from.join(n.to_string()), contents(n)).unwrap();
-        }
-        for n in 0..FILES / 2 {
-            fs::write(into.join("from").join(n.to_string()), format!("old {n}")).unwrap();
-        }
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "victim"])
-            .env("BREADBIN_VICTIM", dir.path())
-            .env("BREADBIN_INTO", &into)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        sleep(Duration::from_micros(1500 + 900 * round));
+        let to_far = round % 2 == 0;
+        let into = prepare(dir.path(), far.path(), to_far);
+        let mut child = start(dir.path(), &into);
+        sleep(whole[usize::from(to_far)] * (round / 2) / 20);
         let _ = child.kill();
         killed += u32::from(child.wait().unwrap().signal() == Some(9));
         for n in 0..FILES {
@@ -119,5 +149,6 @@ fn being_killed_loses_nothing() {
             }
         }
     }
+    println!("{killed} were killed in time");
     assert!(killed > 5, "only {killed} were killed in time");
 }
