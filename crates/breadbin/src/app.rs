@@ -33,6 +33,7 @@ use slint::{
 
 use crate::{
     Act, Choice, Column, Files, Place, Row, Theme,
+    disks::{self, Disk},
     drag::{Drags, Moved},
     keys::{self, Press},
     look,
@@ -80,6 +81,8 @@ struct Tab {
 
 /// How the sidebar and history name the trash.
 const TRASH: &str = "trash:";
+/// Before what udisks calls a disk that is not mounted yet.
+const DISK: &str = "disk:";
 
 struct Shown {
     entry: Entry,
@@ -133,6 +136,8 @@ struct App {
     /// Select this once it is there.
     wanted: Option<OsString>,
     problem: String,
+    /// Good news, until something else is done.
+    said: String,
     config_problem: String,
     trash: Option<Trash>,
     cut: Vec<PathBuf>,
@@ -160,6 +165,9 @@ struct App {
     programs: std::sync::Arc<std::sync::OnceLock<Programs>>,
     /// The programs in the menu, and what they would open.
     openers: (Vec<Program>, Vec<PathBuf>),
+    disks: Vec<Disk>,
+    /// Things are chosen with a finger, so touching another adds it.
+    touching: bool,
     /// What another program waits for, if this window is for that.
     pick: Option<Pick>,
     /// Dropped, while the menu asks what to do with it.
@@ -346,6 +354,7 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
         reading: false,
         wanted: None,
         problem: String::new(),
+        said: String::new(),
         config_problem: String::new(),
         trash: Trash::new().ok(),
         cut: Vec::new(),
@@ -363,6 +372,8 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
         dragged: Vec::new(),
         over: (None, String::new()),
         mouse: (0.0, 0.0),
+        disks: Vec::new(),
+        touching: false,
         pick,
         dropped: None,
         thumbs: Thumbs::new(|path, made| {
@@ -386,6 +397,12 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
             eprintln!("breadbin: no socket for scripts: {error}");
         }
     }
+    disks::follow(|all| {
+        later(move |app| {
+            app.disks = all;
+            app.fill_places();
+        });
+    });
     app.tabs.push(app.as_tab());
     // Watched even before there is a file in it.
     let config = config_path();
@@ -459,7 +476,10 @@ fn connect(window: &Files) {
         with(|app| {
             let to = match path.as_str() {
                 TRASH => Location::Trash,
-                path => Location::Folder(path.into()),
+                path => match path.strip_prefix(DISK) {
+                    Some(id) => return app.mount(id),
+                    None => Location::Folder(path.into()),
+                },
             };
             app.go(to, true);
         });
@@ -481,6 +501,20 @@ fn connect(window: &Files) {
                 app.pick(index, false, false);
                 app.open();
             }
+        });
+    });
+    act.on_columns(|x, y| {
+        with(|app| {
+            app.window.set_menu_x(x);
+            app.window.set_menu_y(y);
+            app.choose_columns(None);
+        });
+    });
+    act.on_tap(|index| with(|app| app.tap(index as usize)));
+    act.on_hold(|index, x, y| {
+        with(|app| {
+            app.touching = true;
+            app.menu(index, x, y);
         });
     });
     act.on_need(|index| with(|app| app.need(index)));
@@ -584,28 +618,24 @@ impl App {
     /// Keep something that was changed in the window. It goes to the folder's
     /// own settings if it has this one.
     fn keep(&mut self, path: &[&str], value: impl Into<config::Value>) {
-        let own = match &self.at {
-            Location::Folder(at) => self.config.folders.iter().find(|(name, special)| {
-                let name = match name.strip_prefix('~') {
-                    Some(rest) => self.home.join(rest.trim_start_matches('/')),
-                    None => PathBuf::from(name),
-                };
-                let has = match path[0] {
-                    "sort" => special.sort.is_some(),
-                    "view" => special.view.is_some(),
-                    "hidden" => special.hidden.is_some(),
-                    _ => false,
-                };
-                name == *at && has
-            }),
-            Location::Found(..) | Location::Trash => None,
+        let has = |special: &config::Special| match path[0] {
+            "sort" => special.sort.is_some(),
+            "view" => special.view.is_some(),
+            "hidden" => special.hidden.is_some(),
+            "columns" => special.columns.is_some(),
+            _ => false,
         };
-        let own = own.map(|(name, _)| name.clone());
+        let own = self.own_name().filter(|n| has(&self.config.folders[*n]));
+        let own = own.cloned();
         let mut whole: Vec<&str> = own.iter().flat_map(|n| ["folder", n.as_str()]).collect();
         whole.extend(path);
         // Not over a file that is being worked on.
         let text = config_path().and_then(|p| fs::read_to_string(p).ok());
         let new = config::change(&text.unwrap_or_default(), &whole, value);
+        self.save_config(new);
+    }
+
+    fn save_config(&mut self, new: Result<String, String>) {
         let saved = new.and_then(|text| {
             let path = config_path().ok_or("there is no home folder")?;
             config::save(&path, &text).map_err(|e| work::reason(&e))
@@ -717,6 +747,7 @@ impl App {
                 icon: icon.into(),
                 path: path.to_string_lossy().as_ref().into(),
                 here,
+                eject: SharedString::new(),
             });
         };
         let last = |p: &Path| {
@@ -729,11 +760,16 @@ impl App {
                 "trash" if self.pick.is_some() => {}
                 "trash" => add("Trash".into(), "x", Path::new(TRASH)),
                 "disks" => {
+                    for disk in &self.disks {
+                        let id = PathBuf::from(format!("{DISK}{}", disk.id));
+                        add(disk.name.clone(), "shelf", disk.at.as_ref().unwrap_or(&id));
+                    }
+                    let known: Vec<_> = self.disks.iter().filter_map(|d| d.at.as_ref()).collect();
                     let away = ["/run/media", "/media", "/mnt"];
                     let mounts = disk::mounts();
                     for m in mounts
                         .iter()
-                        .filter(|m| away.iter().any(|a| m.starts_with(a)))
+                        .filter(|m| away.iter().any(|a| m.starts_with(a)) && !known.contains(m))
                     {
                         add(last(m), "shelf", m);
                     }
@@ -755,6 +791,11 @@ impl App {
         }
         for place in &mut all {
             place.here |= self.at == Location::Trash && place.path == TRASH;
+            let path = Path::new(place.path.as_str());
+            let disk = self.disks.iter().find(|d| d.at.as_deref() == Some(path));
+            if let Some(disk) = disk {
+                place.eject = format!("eject:{}", disk.id).into();
+            }
         }
         self.window.set_places(list(all));
     }
@@ -786,6 +827,7 @@ impl App {
             self.current = None;
             self.find.clear();
             self.problem.clear();
+            self.said.clear();
             self.all.clear();
             self.thumbs.forget();
             self.pictures.clear();
@@ -1053,6 +1095,8 @@ impl App {
             self.config_problem.clone()
         } else if !self.problem.is_empty() {
             self.problem.clone()
+        } else if chosen.is_empty() && !self.said.is_empty() {
+            self.said.clone()
         } else if chosen.is_empty() {
             count(self.seen.len())
         } else {
@@ -1199,7 +1243,14 @@ impl App {
             .running
             .as_ref()
             .map(|(_, title)| json!({ "title": title, "done": self.window.get_part() }));
-        json!({ "window": std::process::id(), "at": self.place(), "tab": self.tab,
+        let menu = self.window.get_menu_open().then(|| {
+            let menu = self.window.get_menu();
+            let entries = menu
+                .iter()
+                .map(|c| json!({ "entry": c.id.as_str(), "text": c.text.as_str() }));
+            entries.collect::<Vec<_>>()
+        });
+        json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
             "job": job, "question": question, "undo": self.done.len() })
@@ -1246,6 +1297,34 @@ impl App {
                         "modified": thumbs::seconds(s.entry.modified) })
                 });
                 return Ok(all.collect());
+            }
+            "disks" => {
+                let all = self
+                    .disks
+                    .iter()
+                    .map(|d| json!({ "disk": d.id, "name": d.name, "at": d.at }));
+                return Ok(all.collect());
+            }
+            kind @ ("mount" | "eject") => {
+                let id = text("disk")?.to_owned();
+                if !self.disks.iter().any(|d| d.id == id) {
+                    return Err("there is no such disk".into());
+                }
+                if kind == "mount" {
+                    self.mount(&id);
+                } else {
+                    self.eject(&id);
+                }
+            }
+            // One of the entries of the menu that is open.
+            "choose" => {
+                let id = text("entry")?;
+                let menu = self.window.get_menu();
+                if !self.window.get_menu_open() || !menu.iter().any(|c| c.id == id) {
+                    return Err("the menu has no such entry".into());
+                }
+                self.window.set_menu_open(false);
+                self.run(id);
             }
             "do" => {
                 let id = text("action")?;
@@ -1507,6 +1586,8 @@ impl App {
                 Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
                 Do::Extract => some && chosen.iter().all(|s| archive::is_archive(&s.path)),
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
+                Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
+                Do::Columns => !some && self.here().view == View::List,
                 _ => true,
             };
             let usual = self
@@ -1516,7 +1597,10 @@ impl App {
                 .iter()
                 .filter(|a| fits(a) && self.may(**a));
             entries.extend(usual.map(|act| {
-                let (id, icon, text) = show::act(*act);
+                let (id, icon, mut text) = show::act(*act);
+                if *act == Do::OnlyHere && self.own_name().is_some() {
+                    text = "Look like other folders";
+                }
                 Choice {
                     icon: icon.into(),
                     alarm: *act == Do::Erase,
@@ -1577,6 +1661,19 @@ impl App {
                     self.launch(OsStr::new("gio"), &args);
                 }
             }
+            ("usual", "") => self.offer_programs("usual"),
+            ("usual", n) => {
+                let program = n.parse().ok().and_then(|n: usize| self.openers.0.get(n));
+                let first = self.openers.1.first();
+                if let (Some(program), Some(first)) = (program, first) {
+                    let kind = self.programs.get_or_init(Programs::new).kind(first);
+                    let args = ["mime".into(), kind.into(), program.id.clone().into()];
+                    self.launch(OsStr::new("gio"), &args);
+                    self.run(&format!("with:{n}"));
+                }
+            }
+            ("columns", id) => self.choose_columns(Some(id)),
+            ("eject", id) => self.eject(id),
             ("restore", _) => {
                 let items = self.chosen().into_iter().filter_map(|s| s.item.clone());
                 self.queue(Job::Restore(items.collect()));
@@ -1720,6 +1817,8 @@ impl App {
                 );
             }
             Do::Properties => self.properties(),
+            Do::Columns => self.choose_columns(None),
+            Do::OnlyHere => self.only_here(),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -1814,13 +1913,159 @@ impl App {
         if all.is_empty() {
             return self.fail("No program here is known to open that");
         }
-        let entries = all.iter().take(12).enumerate().map(|(n, p)| Choice {
-            icon: "bolt".into(),
-            ..choice(&format!("with:{n}"), &p.name)
+        self.openers = (all, files);
+        self.offer_programs("with");
+    }
+
+    /// Those that open what was chosen, once or from now on.
+    fn offer_programs(&mut self, what: &str) {
+        let all = self.openers.0.iter().take(12).enumerate();
+        let mut entries: Vec<_> = all
+            .map(|(n, p)| Choice {
+                icon: if what == "with" { "bolt" } else { "mark" }.into(),
+                ..choice(&format!("{what}:{n}"), &p.name)
+            })
+            .collect();
+        if what == "with" && entries.len() > 1 {
+            entries.push(Choice {
+                icon: "next".into(),
+                ..choice("usual:", "Always open with")
+            });
+        }
+        self.window.set_menu(list(entries));
+        self.window.set_menu_open(true);
+    }
+
+    /// Show or hide a column, and offer them all.
+    fn choose_columns(&mut self, id: Option<&str>) {
+        const COLUMNS: [Col; 6] = [
+            Col::Size,
+            Col::Kind,
+            Col::Modified,
+            Col::Created,
+            Col::Owner,
+            Col::Permissions,
+        ];
+        let mut now = self.here().columns;
+        if let Some(column) = COLUMNS.iter().find(|c| Some(show::id(**c)) == id) {
+            if now.contains(column) {
+                now.retain(|c| c != column);
+            } else {
+                now.push(*column);
+            }
+            let ids: config::Array = now.iter().map(|c| show::id(*c)).collect();
+            self.keep(&["columns"], ids);
+        }
+        let entries = COLUMNS.iter().map(|c| Choice {
+            icon: if now.contains(c) { "check" } else { "" }.into(),
+            ..choice(&format!("columns:{}", show::id(*c)), show::title(*c))
         });
         self.window.set_menu(list(entries.collect()));
         self.window.set_menu_open(true);
-        self.openers = (all, files);
+    }
+
+    /// The name that the settings of the shown folder have in the config file.
+    fn own_name(&self) -> Option<&String> {
+        let Location::Folder(at) = &self.at else {
+            return None;
+        };
+        let is = |name: &str| match name.strip_prefix('~') {
+            Some(rest) => self.home.join(rest.trim_start_matches('/')) == *at,
+            None => Path::new(name) == at,
+        };
+        self.config.folders.keys().find(|name| is(name))
+    }
+
+    /// Give this folder settings of its own, as they are now, or take them away.
+    fn only_here(&mut self) {
+        let Location::Folder(at) = &self.at else {
+            return;
+        };
+        let text = config_path().and_then(|p| fs::read_to_string(p).ok());
+        let text = text.unwrap_or_default();
+        let new = if let Some(name) = self.own_name() {
+            config::forget(&text, name)
+        } else {
+            let name = match at.strip_prefix(&self.home) {
+                Ok(rest) if rest.as_os_str().is_empty() => Some("~".to_owned()),
+                Ok(rest) => rest.to_str().map(|r| format!("~/{r}")),
+                Err(_) => at.to_str().map(Into::into),
+            };
+            let Some(name) = name else {
+                return self.fail("The config file cannot hold the name of this folder");
+            };
+            let here = self.here();
+            let ids: config::Array = here.columns.iter().map(|c| show::id(*c)).collect();
+            let mut sort = config::InlineTable::new();
+            sort.insert("by", show::id(here.sort.by).into());
+            sort.insert("descending", here.sort.descending.into());
+            sort.insert("folders_first", here.sort.folders_first.into());
+            let view = if here.view == View::Grid {
+                "grid"
+            } else {
+                "list"
+            };
+            let own = |text: &str, key: &str, value: config::Value| {
+                config::change(text, &["folder", &name, key], value)
+            };
+            own(&text, "view", view.into())
+                .and_then(|t| own(&t, "columns", ids.into()))
+                .and_then(|t| own(&t, "sort", sort.into()))
+                .and_then(|t| own(&t, "hidden", here.hidden.into()))
+        };
+        self.save_config(new);
+    }
+
+    /// Disks that udisks knows.
+    fn mount(&mut self, id: &str) {
+        let id = id.to_owned();
+        self.problem.clear();
+        self.said.clear();
+        thread::spawn(move || {
+            let done = disks::mount(&id);
+            later(move |app| match done {
+                Ok(at) => app.go(Location::Folder(at), true),
+                Err(why) => app.fail(&why),
+            });
+        });
+    }
+
+    fn eject(&mut self, id: &str) {
+        let Some(disk) = self.disks.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
+        if self.running.is_some() {
+            return self.fail("Files are still being worked on");
+        }
+        // Nothing here may keep it busy.
+        if matches!(&self.at, Location::Folder(at) | Location::Found(at, _) if disks::is_in(&disk, at))
+        {
+            self.go(Location::Folder(self.home.clone()), true);
+        }
+        let all = self.disks.clone();
+        thread::spawn(move || {
+            let done = disks::eject(&disk, &all);
+            later(move |app| match done {
+                Ok(()) => {
+                    talk::tell("ejected", json!({ "name": disk.name }));
+                    app.said = format!("{} can be taken out now", disk.name);
+                    app.tell();
+                }
+                Err(why) => app.fail(&why),
+            });
+        });
+    }
+
+    /// With a finger: open, or add to what was chosen by touching for longer.
+    fn tap(&mut self, index: usize) {
+        self.window.set_menu_open(false);
+        self.window.invoke_take_keys();
+        self.touching &= !self.selected.is_empty();
+        if self.touching {
+            return self.pick(index, true, false);
+        }
+        self.pick(index, false, false);
+        self.open();
     }
 
     fn properties(&mut self) {
@@ -2302,6 +2547,9 @@ impl App {
         }
         let ours = !from.is_empty() && from == self.dragged;
         self.dragged.clear();
+        if matches!(&into, Location::Folder(at) if at.starts_with(DISK)) {
+            return self.fail("Open that disk first, then drop files on it");
+        }
         let into = match into {
             // Something of another program's is not taken away from it.
             Location::Trash if ours => return self.queue(Job::Trash(from)),
@@ -2604,7 +2852,9 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 27] = [
+const ALL: [Do; 29] = [
+    Do::Columns,
+    Do::OnlyHere,
     Do::NewTab,
     Do::CloseTab,
     Do::NextTab,

@@ -28,6 +28,8 @@ export struct Place {
     icon: string,
     path: string,
     here: bool,
+    // For a disk that can be taken out: what to run for that.
+    eject: string,
 }
 
 export struct Choice {
@@ -53,6 +55,10 @@ export global Act {
     callback menu(int, length, length);
     callback menu-at(length, length);
     callback choose(string);
+    callback columns(length, length);
+    // With a finger: a short touch, and a long one.
+    callback tap(int);
+    callback hold(int, length, length);
     callback key(string, bool, bool, bool) -> bool;
     callback sort(string);
     callback width(string, length);
@@ -79,31 +85,49 @@ component Spot inherits TouchArea {
     property <bool> waiting;
     property <bool> gone;
     changed has-hover => { Act.over(self.has-hover ? root.index : -1, ""); }
+    // A finger scrolls, so what it touches is only chosen when it is lifted.
+    property <bool> finger;
+    Timer {
+        interval: 500ms;
+        running: root.finger && root.pressed && !root.gone;
+        triggered => {
+            root.gone = true;
+            Act.hold(root.index, root.absolute-position.x + root.mouse-x, root.absolute-position.y + root.mouse-y);
+        }
+    }
     pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            root.finger = event.touch-finger-id != 0;
+        }
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
             root.from-x = self.mouse-x;
             root.from-y = self.mouse-y;
             root.gone = false;
-            root.waiting = root.selected && !event.modifiers.control && !event.modifiers.shift;
-            if (!root.waiting) {
+            root.waiting = !root.finger && root.selected && !event.modifiers.control && !event.modifiers.shift;
+            if (!root.waiting && !root.finger) {
                 Act.pick(root.index, event.modifiers.control, event.modifiers.shift);
             }
         }
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
             Act.menu(root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
-        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.has-hover && !root.gone) {
-            if (root.waiting) { Act.pick(root.index, false, false); }
-            if (root.single && !event.modifiers.control && !event.modifiers.shift) { Act.open(root.index); }
+        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && !root.gone) {
+            if (root.finger) {
+                Act.tap(root.index);
+            } else if (self.has-hover) {
+                if (root.waiting) { Act.pick(root.index, false, false); }
+                if (root.single && !event.modifiers.control && !event.modifiers.shift) { Act.open(root.index); }
+            }
         }
+        if (event.kind == PointerEventKind.cancel) { root.gone = true; }
     }
     moved => {
         if (self.pressed && !root.gone && (abs(self.mouse-x - root.from-x) > 8px || abs(self.mouse-y - root.from-y) > 8px)) {
             root.gone = true;
-            Act.drag(root.index);
+            if (!root.finger) { Act.drag(root.index); }
         }
     }
-    double-clicked => { if (!root.single) { Act.open(root.index); } }
+    double-clicked => { if (!root.single && !root.finger) { Act.open(root.index); } }
 }
 
 component Line inherits Rectangle {
@@ -265,6 +289,13 @@ component Sidebar inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { Act.go(place.path); }
                 changed has-hover => { Act.over(-1, self.has-hover ? place.path : ""); }
+            }
+            if place.eject != "": Button {
+                x: parent.width - self.width;
+                width: Theme.size-button;
+                icon: "eject";
+                label: "Eject " + place.title;
+                clicked => { Act.run(place.eject); }
             }
         }
     }
@@ -487,7 +518,15 @@ export component Files inherits Window {
                                 accessible-role: button;
                                 accessible-label: "Sort by " + column.title;
                                 accessible-action-default => { Act.sort(column.id); }
-                                TouchArea { mouse-cursor: pointer; clicked => { Act.sort(column.id); } }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { Act.sort(column.id); }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            Act.columns(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                        }
+                                    }
+                                }
                                 // The edge on its left, since the name takes what is left.
                                 if column.width > 0: edge := TouchArea {
                                     property <length> from;
