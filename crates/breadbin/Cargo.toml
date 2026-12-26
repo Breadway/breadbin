@@ -1,0 +1,18 @@
+[package]
+name = "breadbin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The files app for Bread OS"
+
+[dependencies]
+breadbin-core = { path = "../breadbin-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rustix = { version = "1", features = ["fs"] }
+serde_json = "1"
+slint = { version = "1.18", default-features = false, features = ["accessibility", "compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
+
+[build-dependencies]
+slint-build = "1.18"

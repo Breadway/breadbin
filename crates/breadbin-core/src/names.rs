@@ -91,6 +91,16 @@ pub fn free(wanted: &Path, folder: bool) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// A path as programs hand it to each other.
+pub fn to_uri(path: &Path) -> String {
+    format!("file://{}", crate::trash::encode(path))
+}
+
+pub fn from_uri(uri: &str) -> Option<PathBuf> {
+    let path = crate::trash::decode(uri.trim().strip_prefix("file://")?);
+    path.is_absolute().then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +117,14 @@ mod tests {
         ] {
             assert_eq!(numbered(name.as_ref(), folder, 2), wanted);
         }
+    }
+
+    #[test]
+    fn uris_go_both_ways() {
+        let path = Path::new("/a b/50%\u{e9}\n#");
+        assert_eq!(from_uri(&to_uri(path)).as_deref(), Some(path));
+        assert_eq!(from_uri("https://bos.dev/a"), None);
+        assert_eq!(from_uri("file://relative"), None);
     }
 
     #[test]

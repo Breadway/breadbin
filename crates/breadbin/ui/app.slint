@@ -1,0 +1,553 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Field, Glyph, Words } from "parts.slint";
+import { Theme } from "theme.slint";
+
+export { Theme }
+
+export struct Column {
+    id: string,
+    title: string,
+    // 0 for the one that takes what is left.
+    width: length,
+    // "up" or "down" if the list is sorted by it.
+    sorted: string,
+}
+
+export struct Row {
+    name: string,
+    icon: string,
+    cells: [string],
+    selected: bool,
+    current: bool,
+    faint: bool,
+}
+
+export struct Place {
+    title: string,
+    icon: string,
+    path: string,
+    here: bool,
+}
+
+export struct Choice {
+    id: string,
+    icon: string,
+    text: string,
+    primary: bool,
+    alarm: bool,
+    enabled: bool,
+}
+
+export global Act {
+    callback run(string);
+    callback go(string);
+    callback pick(int, bool, bool);
+    callback open(int);
+    // Where the menu goes, and what is under it, or -1.
+    callback menu(int, length, length);
+    callback choose(string);
+    callback key(string, bool, bool, bool) -> bool;
+    callback sort(string);
+    callback width(string, length);
+    callback find(string);
+    callback typed(string);
+    callback answer(string, string, bool);
+    callback cancel;
+}
+
+component Spot inherits TouchArea {
+    in property <int> index;
+    in property <bool> single;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            Act.pick(root.index, event.modifiers.control, event.modifiers.shift);
+        }
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+            Act.menu(root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+        if (root.single && event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.has-hover
+            && !event.modifiers.control && !event.modifiers.shift) {
+            Act.open(root.index);
+        }
+    }
+    double-clicked => { if (!root.single) { Act.open(root.index); } }
+}
+
+component Line inherits Rectangle {
+    in property <Row> file;
+    in property <int> index;
+    in property <[Column]> columns;
+    in property <length> fixed;
+    in property <bool> single;
+    border-radius: Theme.radius-tile;
+    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : transparent;
+    border-width: file.current ? Theme.border-thin : Theme.border-none;
+    border-color: Theme.line-hover;
+    opacity: file.faint ? 0.55 : 1;
+    accessible-role: list-item;
+    accessible-label: file.name;
+    accessible-item-index: index;
+    accessible-item-selected: file.selected;
+    accessible-action-default => { Act.open(root.index); }
+    spot := Spot { index: root.index; single: root.single; }
+    HorizontalLayout {
+        padding-left: Theme.space-large;
+        for column[i] in root.columns: HorizontalLayout {
+            width: column.width > 0 ? column.width : max(80px, root.width - Theme.space-large - root.fixed);
+            padding-right: Theme.space-wider;
+            spacing: Theme.space-large;
+            if column.id == "name": VerticalLayout {
+                alignment: center;
+                Glyph { name: root.file.icon; tint: root.file.icon == "folder" ? Theme.accent : Theme.mute; }
+            }
+            Words {
+                text: root.file.cells[i];
+                overflow: elide;
+                color: column.id == "name" ? Theme.fg : Theme.mute;
+                horizontal-alignment: column.id == "size" ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+            }
+        }
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <Row> file;
+    in property <int> index;
+    in property <length> icon;
+    in property <bool> single;
+    border-radius: Theme.radius-card;
+    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : transparent;
+    border-width: file.current ? Theme.border-thin : Theme.border-none;
+    border-color: Theme.line-hover;
+    opacity: file.faint ? 0.55 : 1;
+    accessible-role: list-item;
+    accessible-label: file.name;
+    accessible-item-index: index;
+    accessible-item-selected: file.selected;
+    accessible-action-default => { Act.open(root.index); }
+    spot := Spot { index: root.index; single: root.single; }
+    Glyph {
+        x: (parent.width - self.width) / 2;
+        y: Theme.space-large;
+        name: root.file.icon;
+        size: root.icon;
+        tint: root.file.icon == "folder" ? Theme.accent : Theme.mute;
+    }
+    Words {
+        x: Theme.space-snug;
+        y: root.icon + 2 * Theme.space-large;
+        width: parent.width - 2 * Theme.space-snug;
+        height: 20px;
+        text: root.file.name;
+        overflow: elide;
+        horizontal-alignment: center;
+    }
+}
+
+component Toolbar inherits HorizontalLayout {
+    in property <[Choice]> left;
+    in property <[Choice]> right;
+    in property <string> path;
+    in property <bool> writing;
+    in property <bool> finding;
+    in property <string> found;
+    callback done;
+    public function find-focus() { finder.take-focus(); }
+    height: 50px;
+    padding: Theme.space-base;
+    spacing: Theme.space-tight;
+    for choice in root.left: Button {
+        icon: choice.icon;
+        label: choice.text;
+        enabled: choice.enabled;
+        clicked => { Act.run(choice.id); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        if !root.writing && !root.finding: Rectangle {
+            border-radius: Theme.radius-control;
+            background: Theme.raise;
+            Words {
+                x: Theme.space-wider;
+                width: parent.width - 2 * Theme.space-wider;
+                text: root.path;
+                overflow: elide;
+            }
+            TouchArea { mouse-cursor: text; clicked => { Act.run("path"); } }
+        }
+        if root.writing: Field {
+            text: root.path;
+            init => { self.take-focus(); self.select(10000); }
+            accepted(text) => { Act.typed(text); root.done(); }
+            cancelled => { Act.cancel(); root.done(); }
+        }
+        finder := Field {
+            visible: root.finding;
+            placeholder: "Search in this folder";
+            text: root.found;
+            edited(text) => { Act.find(text); }
+            accepted => { root.done(); }
+            cancelled => { Act.cancel(); root.done(); }
+        }
+    }
+    for choice in root.right: Button {
+        icon: choice.icon;
+        label: choice.text;
+        enabled: choice.enabled;
+        clicked => { Act.run(choice.id); }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    in property <[Place]> places;
+    background: Theme.raise;
+    VerticalLayout {
+        padding: Theme.space-base;
+        spacing: Theme.space-adjacent;
+        alignment: start;
+        for place in root.places: Rectangle {
+            height: Theme.size-button;
+            border-radius: Theme.radius-control;
+            background: place.here || press.has-hover ? Theme.raise2 : transparent;
+            accessible-role: button;
+            accessible-label: place.title;
+            accessible-action-default => { Act.go(place.path); }
+            HorizontalLayout {
+                padding-left: Theme.space-large;
+                padding-right: Theme.space-large;
+                spacing: Theme.space-large;
+                VerticalLayout {
+                    alignment: center;
+                    Glyph { name: place.icon; tint: place.here ? Theme.accent : Theme.fg; }
+                }
+                Words { text: place.title; overflow: elide; horizontal-stretch: 1; }
+            }
+            press := TouchArea { mouse-cursor: pointer; clicked => { Act.go(place.path); } }
+        }
+    }
+}
+
+component Question inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <bool> field;
+    in property <string> name;
+    in property <int> stem;
+    in property <bool> many;
+    in property <[Choice]> choices;
+    property <bool> all;
+    background: Theme.shade;
+    // Nothing below can be reached meanwhile.
+    TouchArea { }
+    Rectangle {
+        width: min(460px, parent.width - 40px);
+        height: inside.preferred-height;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        inside := VerticalLayout {
+            padding: Theme.space-gutter;
+            spacing: Theme.space-wide;
+            Words { text: root.title; font-size: Theme.text-heading; wrap: word-wrap; }
+            if root.text != "": Words { text: root.text; color: Theme.mute; wrap: word-wrap; }
+            if root.field: entry := Field {
+                text: root.name;
+                init => { self.take-focus(); self.select(root.stem); }
+                edited(text) => { root.written = text; }
+                accepted(text) => { Act.answer(root.choices[0].id, text, root.all); }
+                cancelled => { Act.answer("", "", false); }
+            }
+            if root.many: HorizontalLayout {
+                spacing: Theme.space-large;
+                alignment: start;
+                Button {
+                    icon: root.all ? "check" : "box";
+                    text: "Do this for all";
+                    clicked => { root.all = !root.all; }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-base;
+                alignment: end;
+                for choice in root.choices: Button {
+                    text: choice.text;
+                    primary: choice.primary;
+                    alarm: choice.alarm;
+                    clicked => { Act.answer(choice.id, root.written, root.all); }
+                }
+            }
+        }
+    }
+    property <string> written: root.name;
+}
+
+export component Files inherits Window {
+    in property <string> folder-title: "Files";
+    in property <string> path;
+    in property <[Column]> columns;
+    in property <length> fixed;
+    in property <[Row]> rows;
+    in property <[Place]> places;
+    in property <[Choice]> left;
+    in property <[Choice]> right;
+    in property <string> toolbar: "top";
+    in property <string> sidebar: "left";
+    in property <length> sidebar-width: 200px;
+    in property <bool> grid;
+    in property <bool> single;
+    in property <length> icon-size: 64px;
+    in property <length> row-height: 34px;
+    in property <string> empty;
+    in property <string> status;
+    in property <bool> warn;
+    in property <string> job;
+    in property <float> part;
+    in-out property <bool> writing;
+    in-out property <bool> finding;
+    in property <string> found;
+
+    in property <[Choice]> menu;
+    in-out property <bool> menu-open;
+    in property <length> menu-x;
+    in property <length> menu-y;
+
+    in property <bool> asking;
+    in property <string> ask-title;
+    in property <string> ask-text;
+    in property <bool> ask-field;
+    in property <string> ask-name;
+    in property <int> ask-stem;
+    in property <bool> ask-many;
+    in property <[Choice]> ask-choices;
+
+    out property <int> across: max(1, floor(main.width / tile-width));
+    out property <int> page: max(1, floor(main.height / (grid ? tile-height : row-height)));
+    property <length> tile-width: max(110px, icon-size + 46px);
+    property <length> tile-height: icon-size + 3 * Theme.space-large + 20px;
+
+    // Scroll as little as needed to have this one in view.
+    public function reveal(index: int) {
+        if (grid) {
+            tiles.content-y = fitted(floor(index / across) * tile-height, tile-height, tiles.content-y, tiles.visible-height);
+        } else {
+            lines.content-y = fitted(index * row-height, row-height, lines.content-y, lines.visible-height);
+        }
+    }
+    pure function fitted(top: length, tall: length, now: length, room: length) -> length {
+        return top + now < 0px ? -top : top + tall + now > room ? room - top - tall : now;
+    }
+    public function to-top() { tiles.content-y = 0; lines.content-y = 0; }
+    public function take-keys() { keys.focus(); }
+    public function take-search() { if (toolbar == "bottom") { low.find-focus(); } else { high.find-focus(); } }
+
+    title: folder-title;
+    background: Theme.bg;
+    default-font-family: Theme.font;
+    preferred-width: 1000px;
+    preferred-height: 660px;
+    min-width: 360px;
+    min-height: 240px;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            return Act.key(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift) ? accept : reject;
+        }
+        VerticalLayout {
+            high := Toolbar {
+                visible: root.toolbar == "top" || (root.toolbar == "hidden" && (root.writing || root.finding));
+                height: self.visible ? 50px : 0px;
+                left: root.left; right: root.right; path: root.path;
+                writing: root.writing && root.toolbar != "bottom"; finding: root.finding; found: root.found;
+                done => { keys.focus(); }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    if !root.grid: Rectangle {
+                        height: 30px;
+                        HorizontalLayout {
+                            x: Theme.space-base;
+                            width: parent.width - 2 * Theme.space-base;
+                            padding-left: Theme.space-large;
+                            for column[i] in root.columns: Rectangle {
+                                width: column.width > 0 ? column.width : max(80px, main.width - 2 * Theme.space-base - Theme.space-large - root.fixed);
+                                Words {
+                                    x: 0;
+                                    width: parent.width - Theme.space-wider;
+                                    height: 100%;
+                                    text: column.title + (column.sorted == "up" ? "  \u{2191}" : column.sorted == "down" ? "  \u{2193}" : "");
+                                    color: Theme.mute;
+                                    font-size: Theme.text-note;
+                                    horizontal-alignment: column.id == "size" ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+                                    overflow: elide;
+                                }
+                                accessible-role: button;
+                                accessible-label: "Sort by " + column.title;
+                                accessible-action-default => { Act.sort(column.id); }
+                                TouchArea { mouse-cursor: pointer; clicked => { Act.sort(column.id); } }
+                                // The edge on its left, since the name takes what is left.
+                                if column.width > 0: edge := TouchArea {
+                                    property <length> from;
+                                    x: -4px - Theme.space-wider / 2;
+                                    width: 8px;
+                                    mouse-cursor: col-resize;
+                                    moved => {
+                                        if (self.pressed) {
+                                            Act.width(column.id, column.width - (self.mouse-x - self.pressed-x));
+                                        }
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.up) { Act.width(column.id, -1px); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    main := Rectangle {
+                        vertical-stretch: 1;
+                        TouchArea {
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down) {
+                                    Act.pick(-1, event.modifiers.control, event.modifiers.shift);
+                                    keys.focus();
+                                    if (event.button == PointerEventButton.right) {
+                                        Act.menu(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                            }
+                        }
+                        lines := ListView {
+                            visible: !root.grid;
+                            x: Theme.space-base;
+                            width: parent.width - 2 * Theme.space-base;
+                            for row[i] in root.grid ? [] : root.rows: Line {
+                                height: root.row-height;
+                                width: lines.width;
+                                file: row; index: i; columns: root.columns; fixed: root.fixed; single: root.single;
+                            }
+                        }
+                        tiles := ListView {
+                            visible: root.grid;
+                            for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
+                                height: root.tile-height;
+                                for column in min(root.across, root.rows.length - line * root.across): Tile {
+                                    x: column * (tiles.width / root.across) + 3px;
+                                    y: 3px;
+                                    width: tiles.width / root.across - 6px;
+                                    height: root.tile-height - 6px;
+                                    index: line * root.across + column;
+                                    file: root.rows[self.index];
+                                    icon: root.icon-size;
+                                    single: root.single;
+                                }
+                            }
+                        }
+                        if root.rows.length == 0: Words {
+                            text: root.empty;
+                            color: Theme.mute;
+                            width: 100%;
+                            height: 100%;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; }
+            }
+            if root.job != "": HorizontalLayout {
+                height: 46px;
+                padding: Theme.space-snug;
+                padding-left: Theme.space-wide;
+                spacing: Theme.space-wide;
+                Words { text: root.job; overflow: elide; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 180px;
+                        height: 6px;
+                        border-radius: Theme.radius-bar;
+                        background: Theme.raise2;
+                        Rectangle { x: 0; width: parent.width * clamp(root.part, 0, 1); border-radius: Theme.radius-bar; background: Theme.accent; }
+                    }
+                }
+                Button { text: "Cancel"; clicked => { Act.run("stop"); } }
+            }
+            HorizontalLayout {
+                height: 28px;
+                padding-left: Theme.space-wide;
+                padding-right: Theme.space-wide;
+                Words {
+                    text: root.status;
+                    font-size: Theme.text-note;
+                    color: root.warn ? Theme.amber : Theme.mute;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: root.status;
+                }
+            }
+            low := Toolbar {
+                visible: root.toolbar == "bottom";
+                height: self.visible ? 50px : 0px;
+                left: root.left; right: root.right; path: root.path;
+                writing: root.writing && root.toolbar == "bottom"; finding: root.finding; found: root.found;
+                done => { keys.focus(); }
+            }
+        }
+    }
+
+    if menu-open: Rectangle {
+        TouchArea {
+            pointer-event(event) => { if (event.kind == PointerEventKind.down) { root.menu-open = false; } }
+        }
+        Rectangle {
+            x: clamp(root.menu-x, 4px, max(4px, root.width - self.width - 4px));
+            y: clamp(root.menu-y, 4px, max(4px, root.height - self.height - 4px));
+            width: 230px;
+            height: entries.preferred-height;
+            border-radius: Theme.radius-card;
+            background: Theme.raise;
+            border-width: Theme.border-thin;
+            border-color: Theme.line-rest;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: Theme.shade;
+            entries := VerticalLayout {
+                padding: Theme.space-snug;
+                for choice in root.menu: Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-tile;
+                    background: press.has-hover ? Theme.raise2 : transparent;
+                    accessible-role: button;
+                    accessible-label: choice.text;
+                    accessible-action-default => { Act.choose(choice.id); }
+                    HorizontalLayout {
+                        padding-left: Theme.space-large;
+                        padding-right: Theme.space-large;
+                        spacing: Theme.space-large;
+                        VerticalLayout {
+                            alignment: center;
+                            Glyph { name: choice.icon; tint: choice.alarm ? Theme.red : Theme.mute; }
+                        }
+                        Words { text: choice.text; color: choice.alarm ? Theme.red : Theme.fg; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    press := TouchArea { mouse-cursor: pointer; clicked => { Act.choose(choice.id); } }
+                }
+            }
+        }
+    }
+
+    if asking: Question {
+        title: root.ask-title;
+        text: root.ask-text;
+        field: root.ask-field;
+        name: root.ask-name;
+        stem: root.ask-stem;
+        many: root.ask-many;
+        choices: root.ask-choices;
+    }
+}

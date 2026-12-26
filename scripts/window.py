@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Uses breadbin with real key and mouse events. Run test-window.sh."""
+
+import os
+import subprocess
+import sys
+import time
+
+HOME = os.environ["HOME"]
+# The files below are moved and deleted, so this must never be a real home.
+assert HOME.startswith("/tmp/kn."), HOME
+sys.path.insert(0, os.environ["KNEAD_REPO"] + "/scripts")
+import smoke
+from smoke import CTRL, RIGHT, SHIFT, ask, check, shot, until, windows
+
+KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
+KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "home": 102}
+smoke.KEYS = KEYS
+TOP = HOME + "/files"
+CONFIG = HOME + "/.config/breadbin/config.toml"
+there = lambda name: os.path.lexists(f"{TOP}/{name}")
+names = lambda folder="": sorted(os.listdir(f"{TOP}/{folder}"))
+
+
+def write(name, text=""):
+    os.makedirs(os.path.dirname(f"{TOP}/{name}"), exist_ok=True)
+    with open(f"{TOP}/{name}", "w") as f:
+        f.write(text)
+
+
+def read(name):
+    with open(f"{TOP}/{name}") as f:
+        return f.read()
+
+
+def title():
+    return next((w["title"] for w in ask({"request": "state"})["data"]["windows"].values()), None)
+
+
+def main():
+    keys = smoke.Input()
+    for name in ("alpha.txt", "beta.png", "gamma.tar.gz", "file10", "file2", ".secret"):
+        write(name, name)
+    write("inner/deep.txt", "deep")
+    write("other/alpha.txt", "older")
+    env = {**os.environ, "PATH": HOME + "/bin:" + os.environ["PATH"]}
+    os.makedirs(HOME + "/bin")
+    with open(HOME + "/bin/xdg-open", "w") as f:
+        f.write(f'#!/bin/sh\necho "$1" >> {HOME}/opened\n')
+    os.chmod(HOME + "/bin/xdg-open", 0o755)
+    err = open("/tmp/opencode/breadbin.err", "w") if os.path.isdir("/tmp/opencode") else None
+    begun = time.monotonic()
+    app = subprocess.Popen([os.environ["BREADBIN"], TOP], env=env, stderr=err)
+    smoke.apps.append(app)
+    until("the window opens", lambda: len(windows()) == 1, 15)
+    print(f"      after {time.monotonic() - begun:.2f} s")
+    time.sleep(1.5)
+    shot("list")
+    check("it is named after the folder", title() == "files", title())
+
+    def typed(text):
+        for c in text:
+            keys.tap(c)
+
+    def pause(seconds=0.6):
+        time.sleep(seconds)
+
+    def up():
+        # Not Alt+Up: a Knead in a window takes Alt for itself.
+        keys.click(116, 36)
+        pause()
+
+    # Sorted: inner, other, alpha.txt, beta.png, file2, file10, gamma.tar.gz
+    typed("alp")
+    pause()
+    keys.tap("f2")
+    pause()
+    shot("rename")
+    typed("new")
+    keys.tap("\n")
+    until("F2 renames, and keeps the ending", lambda: there("new.txt") and not there("alpha.txt"), 3)
+    pause()
+    keys.tap("z", CTRL)
+    until("undo gives the old name back", lambda: there("alpha.txt") and not there("new.txt"), 3)
+    pause()
+
+    typed("alp")
+    keys.tap("c", CTRL)
+    pause()
+    typed("oth")
+    keys.tap("\n")
+    pause(1)
+    check("Enter opens a folder", title() == "other", title())
+    keys.tap("v", CTRL)
+    pause(1)
+    shot("clash")
+    check("a taken name asks first", read("other/alpha.txt") == "older" and names("other") == ["alpha.txt"], names("other"))
+    keys.tap("esc")
+    pause()
+    check("Escape changes nothing", read("other/alpha.txt") == "older" and names("other") == ["alpha.txt"], names("other"))
+    up()
+    check("the arrow goes up", title() == "files", title())
+
+    typed("bet")
+    keys.tap("x", CTRL)
+    pause()
+    typed("inn")
+    keys.tap("\n")
+    pause()
+    keys.tap("v", CTRL)
+    until("cut and paste moves", lambda: there("inner/beta.png") and not there("beta.png"), 4)
+    pause()
+    keys.tap("z", CTRL)
+    until("and can be undone", lambda: there("beta.png") and not there("inner/beta.png"), 4)
+    up()
+
+    typed("gam")
+    keys.tap("del")
+    until("Delete puts in the trash", lambda: not there("gamma.tar.gz"), 3)
+    trash = HOME + "/.local/share/Trash/files"
+    check("and it is there", os.listdir(trash) == ["gamma.tar.gz"], os.listdir(trash))
+    pause()
+    keys.tap("z", CTRL)
+    until("undo brings it back", lambda: there("gamma.tar.gz") and read("gamma.tar.gz") == "gamma.tar.gz", 3)
+    pause()
+
+    typed("gam")
+    keys.tap("del", SHIFT)
+    pause()
+    shot("erase")
+    check("deleting for good asks", there("gamma.tar.gz"))
+    keys.tap("\n")
+    pause()
+    check("Enter does not delete by itself", there("gamma.tar.gz"))
+    keys.tap("esc")
+    pause()
+
+    keys.tap("n", CTRL, SHIFT)
+    pause()
+    typed("made")
+    keys.tap("\n")
+    until("a new folder", lambda: os.path.isdir(TOP + "/made"), 3)
+
+    write("appears")
+    pause(1)
+    typed("appe")
+    keys.tap("\n")
+    until("new files show by themselves, and open", lambda: os.path.exists(HOME + "/opened") and open(HOME + "/opened").read().strip() == TOP + "/appears", 3)
+
+    print("      opened", open(HOME + "/opened").read().split() if os.path.exists(HOME + "/opened") else None, title(), len(windows()))
+    keys.move(900, 700)
+    keys.button(RIGHT, 1)
+    keys.button(RIGHT, 0)
+    pause()
+    shot("menu")
+    keys.tap("esc")
+    keys.tap("f", CTRL)
+    pause()
+    typed("file")
+    pause()
+    shot("search")
+    keys.tap("esc")
+    pause()
+
+    # The config file
+    keys.tap("h", CTRL)
+    until("a choice is kept in the config file", lambda: os.path.exists(CONFIG) and "hidden = true" in open(CONFIG).read(), 3)
+    pause()
+    shot("hidden")
+    with open(CONFIG, "w") as f:
+        f.write('# mine\nview = "grid"\n[sidebar]\nplace = "right"\n[toolbar]\nplace = "bottom"\n')
+    pause(1)
+    shot("grid")
+    keys.tap("h", CTRL)
+    pause()
+    check("comments stay", open(CONFIG).read().startswith("# mine\n"), open(CONFIG).read()[:40])
+    with open(CONFIG, "w") as f:
+        f.write('veiw = "grid"\n')
+    pause(1)
+    shot("mistake")
+    with open(CONFIG, "w") as f:
+        f.write('columns = ["name", "kind", "size", "permissions", "owner"]\n')
+    pause(1)
+    shot("columns")
+
+    # A very full folder
+    os.makedirs(TOP + "/full")
+    for n in range(20000):
+        open(f"{TOP}/full/picture {n}.jpg", "w").close()
+    ticks = lambda: sum(int(n) for n in open(f"/proc/{app.pid}/stat").read().rsplit(")", 1)[1].split()[11:13])
+    pause(1)
+    before = ticks()
+    typed("ful")
+    keys.tap("\n")
+    until("a folder with 20000 files opens", lambda: title() == "full", 5)
+    pause(1.5)
+    print(f"      in {(ticks() - before) * 10} ms of CPU")
+    before = ticks()
+    for _ in range(20):
+        keys.tap("down")
+    pause()
+    print(f"      20 steps in it take {(ticks() - before) * 10} ms of CPU")
+    keys.tap("end")
+    pause()
+    shot("full")
+    pause(1)
+    before = ticks()
+    time.sleep(4)
+    check("no CPU while idle", ticks() - before <= 1, ticks() - before)
+    pss = next(l for l in open(f"/proc/{app.pid}/smaps_rollup") if l.startswith("Pss:"))
+    print(f"      memory {int(pss.split()[1]) / 1024:.0f} MB")
+    smoke.do("close")
+    until("it closes", lambda: app.poll() is not None, 4)
+    check("without a mistake", app.returncode == 0, app.returncode)
+
+
+try:
+    main()
+finally:
+    for app in smoke.apps:
+        app.kill()
+sys.exit(bool(smoke.failures))

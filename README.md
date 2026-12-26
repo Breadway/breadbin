@@ -2,10 +2,10 @@
 
 The files app for Bread OS. In menus it is simply called Files.
 
-**Status: started.** `crates/breadbin-core` copies, moves, renames, trashes and
-undoes, reads folders, and reads and changes its config file. There is no window
-yet. BOS ships Nautilus, and keeps it until breadbin
-can be trusted with real files.
+**Status: an early version.** It lists folders, copies, moves, renames, trashes
+and undoes. BOS ships Nautilus, and keeps it until breadbin can be trusted with
+real files. Not there yet: thumbnails, tabs, dragging, open with, archives,
+searching below a folder, a socket, and events for breadd.
 
 ## Why
 
@@ -38,6 +38,37 @@ are good enough that nobody has to open it.
 
 Columns and view options can be set for everything, or for one folder.
 
+The file is `~/.config/breadbin/config.toml`. All of it is optional:
+
+```toml
+view = "list"        # or "grid"
+click = "double"     # or "single"
+columns = ["name", "size", "modified"]   # also kind, created, owner, permissions
+
+[toolbar]
+place = "top"        # bottom or hidden
+right = ["search", "view", "new_folder"]
+
+[sidebar]
+place = "left"       # right or hidden
+items = ["home", "downloads", "~/Projects", "disks", "trash"]
+
+[menu]
+entries = ["open", "cut", "copy", "paste", "rename", "trash"]
+most = 8             # the rest is behind More
+
+[keys]
+trash = ["Delete", "Ctrl+D"]
+
+[[action]]           # a menu entry of your own
+name = "Make smaller"
+run = ["mogrify", "-resize", "50%", "{}"]
+endings = ["png", "jpg"]
+
+[folder."~/Downloads"]
+sort = { by = "modified", descending = true }
+```
+
 ### First version
 
 - List and grid, thumbnails, tabs, places and USB drives
@@ -67,4 +98,5 @@ missing permissions, links, stopping at any moment, and being killed half way.
 ```sh
 cargo test --workspace
 scripts/test-disks.sh   # small disks in memory, only seen by the test
+KNEAD_REPO=../knead scripts/test-window.sh   # real keys, in a hidden session
 ```
