@@ -16,18 +16,20 @@ use std::{
 
 use breadbin_core::{
     Answer, Item, Kind, Step, Trash, Trouble,
-    config::{self, Act as Do, Click, Column as Col, Config, Place as Side, View},
+    config::{self, Act as Do, Click, Column as Col, Config, Dropping, Place as Side, View},
     disk,
     folder::{self, Entry},
     make_folder, names, rename,
 };
 use chrono::Local;
 use slint::{
-    CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key,
+    CloseRequestResponse, ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel,
+    platform::{Key, PointerEventButton, WindowEvent},
 };
 
 use crate::{
-    Act, Choice, Column, Files, Place, Row,
+    Act, Choice, Column, Files, Place, Row, Theme,
+    drag::{Drags, Moved},
     keys::{self, Press},
     look, show,
     watch::Watch,
@@ -115,6 +117,15 @@ struct App {
     always: Vec<Option<i32>>,
     /// Knead tells the colours, so the wallpaper's are not needed.
     knead: bool,
+    drags: Option<Drags>,
+    tries: u32,
+    /// What is being dragged from here.
+    dragged: Vec<PathBuf>,
+    /// The folder under it, by its row or path, and where the mouse is.
+    over: (Option<usize>, String),
+    mouse: (f32, f32),
+    /// Dropped, while the menu asks what to do with it.
+    dropped: Option<(Vec<PathBuf>, PathBuf)>,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -240,6 +251,12 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         watch,
         always: Vec::new(),
         knead: false,
+        drags: None,
+        tries: 0,
+        dragged: Vec::new(),
+        over: (None, String::new()),
+        mouse: (0.0, 0.0),
+        dropped: None,
     };
     app.knead = look::follow(|all| later(move |app| look::from_knead(&app.window, &all)));
     if !app.knead {
@@ -276,9 +293,30 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     connect(&window);
     window.show()?;
+    let timer = slint::Timer::default();
+    // The window has no place on the screen before the first turn of the loop.
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(50),
+        || {
+            with(|app| {
+                if app.drags.is_none() && app.tries < 40 {
+                    app.tries += 1;
+                    let tell = |moved| later(move |app| app.moved(moved));
+                    app.drags = Drags::new(app.window.window(), tell);
+                }
+            });
+        },
+    );
+    let stop = slint::Timer::default();
+    stop.start(
+        slint::TimerMode::SingleShot,
+        std::time::Duration::from_millis(2200),
+        move || timer.stop(),
+    );
     slint::run_event_loop()?;
-    window.hide()?;
-    Ok(())
+    // Without closing the display, which another thread is still reading.
+    std::process::exit(0);
 }
 
 fn connect(window: &Files) {
@@ -316,6 +354,13 @@ fn connect(window: &Files) {
                 app.pick(index, false, false);
                 app.open();
             }
+        });
+    });
+    act.on_drag(|index| with(|app| app.drag(index)));
+    act.on_over(|row, path| {
+        with(|app| {
+            let row = usize::try_from(row).ok();
+            app.over = (row, path.into());
         });
     });
     act.on_menu(|index, x, y| with(|app| app.menu(index, x, y)));
@@ -1022,6 +1067,16 @@ impl App {
                 let items = self.chosen().into_iter().filter_map(|s| s.item.clone());
                 self.queue(Job::Restore(items.collect()));
             }
+            ("drop", what) => {
+                let kind = match what {
+                    "move" => Kind::Move,
+                    "copy" => Kind::Copy,
+                    _ => return self.dropped = None,
+                };
+                if let Some((from, into)) = self.dropped.take() {
+                    self.queue(Job::Transfer { kind, from, into });
+                }
+            }
             ("own", n) => self.run_own(n.parse().unwrap_or(usize::MAX)),
             ("stop", _) => {
                 if let Some((running, _)) = &self.running {
@@ -1289,6 +1344,117 @@ impl App {
         self.window.invoke_take_keys();
         self.find.clear();
         self.fill();
+    }
+
+    // Dragging
+
+    fn drag(&mut self, index: i32) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let chosen = |s: &Shown| self.selected.contains(s.path.as_os_str());
+        if !self.get(index).is_some_and(chosen) {
+            self.pick(index, false, false);
+        }
+        let paths = self.chosen_paths();
+        let accent = self.window.global::<Theme>().get_accent();
+        let colour = [accent.red(), accent.green(), accent.blue()];
+        let uris: String = paths.iter().map(|p| names::to_uri(p) + "\r\n").collect();
+        let started = |d: &Drags| d.start(uris, paths.len() > 1, colour);
+        if self.at != Location::Trash && self.drags.as_ref().is_some_and(started) {
+            self.dragged = paths;
+        }
+        // The mouse belongs to the drag now, so the release is not seen here.
+        let window = self.window.clone_strong();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerReleased {
+                    position: LogicalPosition::new(-9.0, -9.0),
+                    button: PointerEventButton::Left,
+                });
+            window.window().dispatch_event(WindowEvent::PointerExited);
+        });
+    }
+
+    fn moved(&mut self, moved: Moved) {
+        // Slint finds what is under the mouse, once it is told where that is.
+        let window = self.window.clone_strong();
+        let point = |event| {
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                window.window().dispatch_event(event);
+            });
+        };
+        match moved {
+            Moved::Over(x, y) => {
+                self.mouse = (x, y);
+                point(WindowEvent::PointerMoved {
+                    position: LogicalPosition::new(x, y),
+                });
+            }
+            Moved::Left => point(WindowEvent::PointerExited),
+            Moved::Ended => self.dragged.clear(),
+            Moved::Dropped(uris) => {
+                let from: Vec<_> = uris.lines().filter_map(names::from_uri).collect();
+                let into = self.under_mouse();
+                point(WindowEvent::PointerExited);
+                self.dropped_on(from, into);
+            }
+        }
+    }
+
+    /// The folder that something is let go of over.
+    fn under_mouse(&self) -> Location {
+        match &self.over {
+            (_, path) if path == TRASH => Location::Trash,
+            (_, path) if !path.is_empty() => Location::Folder(path.into()),
+            (Some(row), _) => match self.get(*row) {
+                Some(shown) if shown.entry.folder && !self.dragged.contains(&shown.path) => {
+                    Location::Folder(shown.path.clone())
+                }
+                _ => self.at.clone(),
+            },
+            _ => self.at.clone(),
+        }
+    }
+
+    fn dropped_on(&mut self, from: Vec<PathBuf>, into: Location) {
+        let ours = !from.is_empty() && from == self.dragged;
+        self.dragged.clear();
+        let into = match into {
+            // Something of another program's is not taken away from it.
+            Location::Trash if ours => return self.queue(Job::Trash(from)),
+            Location::Trash => return,
+            Location::Folder(into) => into,
+        };
+        if from.is_empty() || ours && from.iter().all(|p| p.parent() == Some(&into)) {
+            return;
+        }
+        let transfer = |kind| Job::Transfer {
+            kind,
+            from: from.clone(),
+            into: into.clone(),
+        };
+        match self.config.drop {
+            _ if !ours => self.queue(transfer(Kind::Copy)),
+            Dropping::Copy => self.queue(transfer(Kind::Copy)),
+            Dropping::Move => self.queue(transfer(Kind::Move)),
+            Dropping::Ask => {
+                self.dropped = Some((from, into));
+                let entry = |id: &str, icon: &str, text: &str| Choice {
+                    icon: icon.into(),
+                    ..choice(id, text)
+                };
+                self.window.set_menu(list(vec![
+                    entry("drop:move", "arrow", "Move here"),
+                    entry("drop:copy", "note", "Copy here"),
+                    entry("drop:", "x", "Cancel"),
+                ]));
+                self.window.set_menu_x(self.mouse.0);
+                self.window.set_menu_y(self.mouse.1);
+                self.window.set_menu_open(true);
+            }
+        }
     }
 
     // Work on files

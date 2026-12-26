@@ -48,6 +48,15 @@ pub enum Place {
     Hidden,
 }
 
+/// What happens to files that are dropped on a folder here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dropping {
+    Ask,
+    Move,
+    Copy,
+}
+
 /// Everything the window can do, for buttons, the menu and keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +149,8 @@ pub struct Special {
 pub struct Config {
     pub view: View,
     pub click: Click,
+    /// For files from this window. Those from other programs are copied.
+    pub drop: Dropping,
     pub hidden: bool,
     pub icon_size: u32,
     pub row_height: u32,
@@ -213,6 +224,7 @@ impl Default for Config {
         Self {
             view: View::List,
             click: Click::Double,
+            drop: Dropping::Ask,
             hidden: false,
             icon_size: 64,
             row_height: 34,

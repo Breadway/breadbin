@@ -1,6 +1,7 @@
 //! The files app for Bread OS.
 
 mod app;
+mod drag;
 mod keys;
 mod look;
 mod show;

@@ -539,10 +539,12 @@ version = "0.1.0"
 dependencies = [
  "breadbin-core",
  "chrono",
+ "raw-window-handle",
  "rustix 1.1.7",
  "serde_json",
  "slint",
  "slint-build",
+ "wayland-client",
 ]
 
 [[package]]
@@ -3929,6 +3931,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
