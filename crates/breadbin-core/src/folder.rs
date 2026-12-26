@@ -1,0 +1,199 @@
+//! Reading a folder, and putting what is in it in order.
+
+use std::{
+    cmp::Ordering, ffi::OsString, fs, io, os::unix::fs::MetadataExt, path::Path, time::SystemTime,
+};
+
+use crate::config::{Column, Sort};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: OsString,
+    /// A folder, or a link to one.
+    pub folder: bool,
+    pub link: bool,
+    /// A link to nothing.
+    pub broken: bool,
+    pub hidden: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+    pub mode: u32,
+    pub owner: u32,
+}
+
+impl Entry {
+    fn read(entry: &fs::DirEntry) -> io::Result<Self> {
+        let own = entry.metadata()?;
+        let link = own.is_symlink();
+        let there = if link {
+            fs::metadata(entry.path()).ok()
+        } else {
+            None
+        };
+        let broken = link && there.is_none();
+        let found = there.unwrap_or(own);
+        let name = entry.file_name();
+        Ok(Self {
+            folder: found.is_dir(),
+            hidden: name.as_encoded_bytes().starts_with(b"."),
+            link,
+            broken,
+            size: if found.is_dir() { 0 } else { found.size() },
+            modified: found.modified().ok(),
+            created: found.created().ok(),
+            mode: found.mode(),
+            owner: found.uid(),
+            name,
+        })
+    }
+
+    /// The ending of its name, in small letters.
+    pub fn ending(&self) -> String {
+        let ending = Path::new(&self.name).extension().filter(|_| !self.folder);
+        ending.unwrap_or_default().to_string_lossy().to_lowercase()
+    }
+}
+
+/// Everything in a folder. What goes away meanwhile is left out.
+pub fn read(folder: &Path) -> io::Result<Vec<Entry>> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        match entry.and_then(|e| Entry::read(&e)) {
+            Ok(entry) => all.push(entry),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(all)
+}
+
+/// Compare names as people do: `2` before `10`, and `b` between `A` and `C`.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a, b);
+    loop {
+        let (Some(p), Some(q)) = (x.chars().next(), y.chars().next()) else {
+            // Names that only differ in case or zeros still have an order.
+            return x.len().cmp(&y.len()).then_with(|| a.cmp(b));
+        };
+        let order = if p.is_ascii_digit() && q.is_ascii_digit() {
+            let (m, n) = (number(&mut x), number(&mut y));
+            m.len().cmp(&n.len()).then_with(|| m.cmp(n))
+        } else {
+            x = &x[p.len_utf8()..];
+            y = &y[q.len_utf8()..];
+            p.to_lowercase().cmp(q.to_lowercase())
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
+/// Take the digits off the front, without zeros before them.
+fn number<'a>(text: &mut &'a str) -> &'a str {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, rest) = text.split_at(end);
+    *text = rest;
+    digits.trim_start_matches('0')
+}
+
+pub fn sort(entries: &mut [Entry], by: &Sort) {
+    let mut keyed: Vec<_> = entries
+        .iter()
+        .map(|e| (e.name.to_string_lossy().into_owned(), e.ending(), e.clone()))
+        .collect();
+    keyed.sort_by(|(a_name, a_ending, a), (b_name, b_ending, b)| {
+        let order = match by.by {
+            Column::Name => Ordering::Equal,
+            Column::Size => a.size.cmp(&b.size),
+            Column::Kind => a_ending.cmp(b_ending),
+            Column::Modified => a.modified.cmp(&b.modified),
+            Column::Created => a.created.cmp(&b.created),
+            Column::Owner => a.owner.cmp(&b.owner),
+            Column::Permissions => (a.mode & 0o7777).cmp(&(b.mode & 0o7777)),
+        };
+        let names = || compare(a_name, b_name);
+        // Equal ones stay from A to Z either way round.
+        let order = match (by.by, by.descending) {
+            (Column::Name, true) => names().reverse(),
+            (_, true) => order.reverse().then_with(names),
+            (_, false) => order.then_with(names),
+        };
+        let folders = b.folder.cmp(&a.folder);
+        if by.folders_first {
+            folders.then(order)
+        } else {
+            order
+        }
+    });
+    for (to, (_, _, entry)) in entries.iter_mut().zip(keyed) {
+        *to = entry;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+
+    use super::*;
+
+    #[test]
+    fn names_are_in_the_order_people_expect() {
+        let wanted = ["a1", "a02", "a2", "a10", "A10b", "B", "c", "\u{e9}"];
+        let mut names = wanted;
+        names.reverse();
+        names.sort_by(|a, b| compare(a, b));
+        assert_eq!(names, wanted);
+        let long = "9".repeat(60);
+        assert_eq!(compare(&long, &format!("1{long}")), Ordering::Less);
+        assert_eq!(compare("a", "a"), Ordering::Equal);
+        assert_eq!(compare("", "a"), Ordering::Less);
+    }
+
+    #[test]
+    fn a_folder_is_read_whatever_is_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("folder")).unwrap();
+        fs::write(at("b.TXT"), "12345").unwrap();
+        fs::write(at(".hidden"), "").unwrap();
+        fs::write(dir.path().join(OsString::from_vec(vec![b'x', 0xff])), "1").unwrap();
+        symlink("folder", at("to-folder")).unwrap();
+        symlink("nothing", at("to-nothing")).unwrap();
+        symlink("circle", at("circle")).unwrap();
+        let mut all = read(dir.path()).unwrap();
+        assert_eq!(all.len(), 7);
+        sort(&mut all, &Sort::default());
+        let names: Vec<_> = all.iter().map(|e| e.name.to_string_lossy()).collect();
+        assert_eq!(names[..4], ["folder", "to-folder", ".hidden", "b.TXT"]);
+        let find = |name: &str| all.iter().find(|e| e.name == name).unwrap();
+        assert!(find("to-folder").folder && find("to-folder").link);
+        assert!(find("to-nothing").broken && find("circle").broken);
+        assert!(find(".hidden").hidden);
+        assert_eq!(
+            (find("b.TXT").size, find("b.TXT").ending()),
+            (5, "txt".into())
+        );
+        assert!(read(&at("missing")).is_err());
+    }
+
+    #[test]
+    fn sorting_backwards_keeps_equal_ones_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size) in [("a", 1), ("b", 1), ("c", 9)] {
+            fs::write(dir.path().join(name), vec![0; size]).unwrap();
+        }
+        let mut all = read(dir.path()).unwrap();
+        let by = Sort {
+            by: Column::Size,
+            descending: true,
+            ..Sort::default()
+        };
+        sort(&mut all, &by);
+        let names: Vec<_> = all.iter().map(|e| e.name.to_str().unwrap()).collect();
+        assert_eq!(names, ["c", "a", "b"]);
+    }
+}

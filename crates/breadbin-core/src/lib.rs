@@ -5,8 +5,10 @@
 //! - Nothing is ever written over. What is replaced goes to the trash.
 //! - The original goes only after its copy is safely on the disk.
 
+pub mod config;
 pub mod disk;
 pub mod erase;
+pub mod folder;
 pub mod names;
 pub mod transfer;
 pub mod trash;

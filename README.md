@@ -3,7 +3,8 @@
 The files app for Bread OS. In menus it is simply called Files.
 
 **Status: started.** `crates/breadbin-core` copies, moves, renames, trashes and
-undoes. There is no window yet. BOS ships Nautilus, and keeps it until breadbin
+undoes, reads folders, and reads and changes its config file. There is no window
+yet. BOS ships Nautilus, and keeps it until breadbin
 can be trusted with real files.
 
 ## Why
