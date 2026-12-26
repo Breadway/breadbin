@@ -13,7 +13,9 @@ use std::{
 };
 
 use breadbin_core::{
-    Answer, Clash, Item, Kind, Problem, Progress, Step, Trash, Trouble, Watcher, erase::erase,
+    Answer, Clash, Item, Kind, Problem, Progress, Step, Trash, Trouble, Watcher,
+    archive::{compress, extract},
+    erase::erase,
     transfer, undo,
 };
 
@@ -29,6 +31,8 @@ pub enum Job {
     /// Out of the trash, where it was.
     Restore(Vec<Item>),
     EraseItems(Vec<Item>),
+    Extract(Vec<PathBuf>, PathBuf),
+    Compress(Vec<PathBuf>, PathBuf),
     Undo(Vec<Step>),
 }
 
@@ -42,6 +46,8 @@ impl Job {
             Self::Trash(_) => "Moving to the trash",
             Self::Erase(_) | Self::EraseItems(_) => "Deleting",
             Self::Restore(_) => "Putting back",
+            Self::Extract(..) => "Extracting",
+            Self::Compress(..) => "Compressing",
             Self::Undo(_) => "Undoing",
         }
     }
@@ -218,6 +224,8 @@ fn each<T>(
         });
         match work(one) {
             Ok(step) => steps.extend(step),
+            // The user stopped it, and knows.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => break,
             Err(error) => problems.push(Problem::new(path(one), error)),
         }
     }
@@ -244,6 +252,20 @@ fn run(job: Job, trash: &Trash, by: &mut Asker) -> (Vec<Step>, Vec<Problem>) {
             |i| trash.restore(i, None).map(|_| None),
         ),
         Job::EraseItems(all) => each(all, by, |i| &i.from, |i| trash.erase(i).map(|()| None)),
+        Job::Extract(all, into) => {
+            let cancel = by.cancel.clone();
+            let mut stop = || cancel.load(Ordering::Relaxed);
+            each(all, by, |p| p, |p| extract(p, &into, &mut stop).map(Some))
+        }
+        Job::Compress(all, to) => {
+            let cancel = by.cancel.clone();
+            by.progress(Progress::default());
+            match compress(&all, &to, &mut || cancel.load(Ordering::Relaxed)) {
+                Ok(step) => (vec![step], Vec::new()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (Vec::new(), Vec::new()),
+                Err(error) => (Vec::new(), vec![Problem::new(&to, error)]),
+            }
+        }
         Job::Undo(steps) => (Vec::new(), undo(&steps, trash)),
     }
 }

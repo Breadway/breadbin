@@ -4,8 +4,9 @@ The files app for Bread OS. In menus it is simply called Files.
 
 **Status: an early version.** It lists folders, copies, moves, renames, trashes
 and undoes. BOS ships Nautilus, and keeps it until breadbin can be trusted with
-real files. Not there yet: thumbnails, tabs, open with, archives,
-searching below a folder, a socket, and events for breadd.
+real files. Not there yet: tabs, searching
+below a folder, a socket, and events for breadd. Archives need `bsdtar`, and
+pictures of videos and PDFs need `ffmpeg` and `pdftoppm`.
 
 ## Why
 

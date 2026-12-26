@@ -64,6 +64,26 @@ pub fn read(folder: &Path) -> io::Result<Vec<Entry>> {
     Ok(all)
 }
 
+/// How many files are somewhere in a folder, and their size. Links are not
+/// followed.
+pub fn measure(folder: &Path) -> (u64, u64) {
+    let (mut files, mut bytes) = (0, 0);
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.metadata() {
+                Ok(found) if found.is_dir() => folders.push(entry.path()),
+                Ok(found) => {
+                    files += 1;
+                    bytes += found.size();
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    (files, bytes)
+}
+
 /// Compare names as people do: `2` before `10`, and `b` between `A` and `C`.
 pub fn compare(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);

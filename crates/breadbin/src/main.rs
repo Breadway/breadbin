@@ -5,6 +5,7 @@ mod drag;
 mod keys;
 mod look;
 mod show;
+mod thumbs;
 mod watch;
 mod work;
 
