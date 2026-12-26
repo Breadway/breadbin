@@ -8,9 +8,10 @@ test=$(cargo test --locked -p breadbin-core --test disks --no-run --message-form
 for line in sys.stdin:
     made = json.loads(line)
     if made.get("executable") and made["target"]["name"] == "disks": print(made["executable"])')
-# Root already, as on a build server, or root only in here.
-alone=(unshare --mount)
-[ "$(id -u)" = 0 ] || alone=(unshare --map-root-user --mount)
+[ -x "$test" ]
+# Root only in here, or real root where that is not allowed, as on GitHub.
+alone=(unshare --map-root-user --mount)
+"${alone[@]}" mount -t tmpfs none /mnt 2>/dev/null || alone=(sudo unshare --mount)
 "${alone[@]}" bash -euc '
     top=$(mktemp -d)
     trap "umount -R \"$top\"; rmdir \"$top\"" EXIT

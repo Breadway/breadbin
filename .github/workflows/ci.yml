@@ -22,4 +22,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Full, separate and read-only disks
-        run: sudo -E env "PATH=$PATH" scripts/test-disks.sh
+        run: scripts/test-disks.sh
