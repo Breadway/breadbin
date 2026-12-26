@@ -109,22 +109,20 @@ breadd gets them too, once it knows breadbin.
 ### Choosing files for other programs
 
 breadbin can be the window that programs open and save files with, through
-`xdg-desktop-portal`. It follows the same config file and theme. These are
-needed, from `data/`:
+`xdg-desktop-portal`. It follows the same config file and theme.
 
-| File | Goes to |
-|---|---|
-| `breadbin.portal` | `/usr/share/xdg-desktop-portal/portals/` |
-| `org.freedesktop.impl.portal.desktop.breadbin.service` | `/usr/share/dbus-1/services/` |
-
-Then choose it in `~/.config/xdg-desktop-portal/knead-portals.conf`, or
-`hyprland-portals.conf`, with the old one after it in case breadbin is not
-installed:
-
-```ini
-[preferred]
-org.freedesktop.impl.portal.FileChooser=breadbin;gtk
+```sh
+breadbin picker on    # and off
 ```
+
+This is for your user, in Knead and Hyprland. The picker you had before is the
+second choice, so it is used again if breadbin is removed. It restarts the
+portal, which ends a screen share that is going on.
+
+For a whole system, the files in `data/` go to
+`/usr/share/xdg-desktop-portal/portals/`, `/usr/share/dbus-1/services/` and
+`/usr/share/applications/`, and `*-portals.conf` has to say
+`org.freedesktop.impl.portal.FileChooser=breadbin;gtk`.
 
 Programs that draw their own window for this do not ask the portal, and keep it.
 `scripts/test-picker.sh` tests all of this in a hidden Knead.

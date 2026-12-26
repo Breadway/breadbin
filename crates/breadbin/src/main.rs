@@ -7,6 +7,7 @@ mod look;
 mod pick;
 mod portal;
 mod show;
+mod switch;
 mod talk;
 mod thumbs;
 mod watch;
@@ -17,6 +18,7 @@ slint::include_modules!();
 const USAGE: &str = "Usage:
   breadbin [FOLDER]                     open a window
   breadbin msg [--window PID] REQUEST   ask an open window, in JSON
+  breadbin picker [on|off]              let other programs choose files with it
 See the README for requests, such as {\"request\":\"state\"}.";
 
 fn main() {
@@ -30,6 +32,10 @@ fn main() {
         }
         ["--portal"] => portal::serve().map_err(|e| e.to_string()),
         ["--pick"] => choose(),
+        ["picker", "on" | "off"] => switch::set(words[1] == "on").map_err(|e| e.to_string()),
+        ["picker"] if !std::path::Path::new("picker").is_dir() => switch::is_on()
+            .map(|on| println!("{}", if on { "on" } else { "off" }))
+            .map_err(|e| e.to_string()),
         ["msg", request] => message(request, None),
         ["msg", "--window", window, request] => message(request, Some(window)),
         // A folder can be called msg as well.
