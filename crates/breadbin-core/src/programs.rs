@@ -83,21 +83,26 @@ impl Programs {
         all
     }
 
+    /// The kind that a name says, without looking at the file.
+    pub fn kind_by_name(&self, name: &str) -> Option<&str> {
+        if let Some(kind) = self.names.get(name) {
+            return Some(kind);
+        }
+        // The longest ending that is known.
+        let low = name.to_lowercase();
+        let dots = low.match_indices('.').filter(|(at, _)| *at > 0);
+        let mut ends = dots.filter_map(|(at, _)| self.endings.get(&low[at + 1..]));
+        ends.next().map(String::as_str)
+    }
+
     /// The kind of a file, such as `image/png`, by its name.
     pub fn kind(&self, path: &Path) -> String {
         if path.is_dir() {
             return "inode/directory".into();
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if let Some(kind) = self.names.get(name.as_ref()) {
-            return kind.clone();
-        }
-        // The longest ending that is known.
-        let low = name.to_lowercase();
-        let dots = low.match_indices('.').filter(|(at, _)| *at > 0);
-        let mut ends = dots.filter_map(|(at, _)| self.endings.get(&low[at + 1..]));
-        if let Some(kind) = ends.next() {
-            return kind.clone();
+        if let Some(kind) = self.kind_by_name(&name) {
+            return kind.to_owned();
         }
         let start = fs::File::open(path).ok().filter(|_| path.is_file());
         let mut start_of = Vec::new();

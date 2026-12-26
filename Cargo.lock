@@ -537,6 +537,7 @@ dependencies = [
 name = "breadbin"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "breadbin-core",
  "chrono",
  "image",
@@ -544,11 +545,13 @@ dependencies = [
  "png",
  "raw-window-handle",
  "rustix 1.1.7",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",
  "toml 0.9.12+spec-1.1.0",
  "wayland-client",
+ "zbus",
 ]
 
 [[package]]

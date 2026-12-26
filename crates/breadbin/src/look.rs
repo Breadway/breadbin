@@ -103,7 +103,17 @@ pub fn from_wallpaper(window: &Files) {
 
 /// Follow Knead for as long as it runs. Returns false if it is not there.
 pub fn follow(tell: impl Fn(Value) + Send + 'static) -> bool {
-    let Some(path) = env::var_os("KNEAD_SOCKET") else {
+    // Not every program is started by Knead, but all know its display.
+    let guess = || {
+        let folder = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
+        let display = env::var_os("WAYLAND_DISPLAY")?;
+        let mut name = std::ffi::OsString::from("knead-");
+        name.push(display);
+        name.push(".sock");
+        Some(folder.join(name))
+    };
+    let known = env::var_os("KNEAD_SOCKET").map(PathBuf::from);
+    let Some(path) = known.or_else(guess) else {
         return false;
     };
     let Ok(mut stream) = UnixStream::connect(path) else {
