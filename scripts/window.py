@@ -107,6 +107,67 @@ def dragging(keys):
     check("the window still works", title() == "files" and smoke.focused() is not None)
 
 
+def more(keys):
+    """Pictures, archives, open with and properties."""
+    pause = time.sleep
+    from PIL import Image
+
+    os.makedirs(TOP + "/pics")
+    Image.new("RGB", (900, 500), (255, 0, 200)).save(TOP + "/pics/pink.png")
+    write("pics/broken.png", "no picture")
+    write("pics/words.txt", "words")
+    pause(1)
+
+    def typed(text):
+        for c in text:
+            keys.tap(c)
+
+    def right_click(x, y):
+        keys.move(x, y)
+        keys.button(RIGHT, 1)
+        keys.button(RIGHT, 0)
+        pause(0.6)
+
+    typed("pic")
+    keys.tap("\n")
+    pause(0.8)
+    with open(CONFIG, "w") as f:
+        f.write('view = "grid"\nicon_size = 128\n[menu]\nentries = ["open_with", "extract", "compress", "properties"]\n')
+    pink = (255, 0, 200)
+    has_pink = lambda: any(p == pink for row in smoke.pixels(220, 60, 700, 200) for p in row)
+    until("pictures are shown small", has_pink, 5)
+    shot("pictures")
+    made = os.listdir(HOME + "/.cache/thumbnails/large")
+    check("and shared with other programs", len(made) == 1 and made[0].endswith(".png"), made)
+
+    typed("wor")
+    keys.tap("a", CTRL)
+    pause(0.3)
+    right_click(310, 120)
+    shot("menu-files")
+    keys.click(340, 120 + 16 + 6 + 32)
+    pause(0.6)
+    shot("compress")
+    typed("packed")
+    keys.tap("\n")
+    until("files are compressed", lambda: there("pics/packed.zip"), 5)
+    pause(0.8)
+    check("all of them", subprocess.check_output(["bsdtar", "-tf", TOP + "/pics/packed.zip"], text=True).count("\n") == 3)
+    typed("pac")
+    pause(0.5)
+    right_click(490, 120)
+    keys.click(520, 120 + 16 + 6 + 32)
+    until("and extracted, in a folder of their own", lambda: there("pics/packed") and names("pics/packed") == ["broken.png", "pink.png", "words.txt"], 5)
+    pause(0.8)
+    typed("wor")
+    keys.tap("esc")
+    typed("wor")
+    pause(0.4)
+    shot("grid-files")
+    keys.click(116, 36)
+    pause(0.6)
+
+
 def main():
     keys = smoke.Input()
     for name in ("alpha.txt", "beta.png", "gamma.tar.gz", "file10", "file2", ".secret"):
@@ -254,6 +315,7 @@ def main():
     shot("columns")
 
     dragging(keys)
+    more(keys)
 
     # A very full folder
     os.makedirs(TOP + "/full")

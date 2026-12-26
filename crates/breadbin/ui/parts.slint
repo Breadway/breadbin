@@ -4,10 +4,17 @@ import { Theme } from "theme.slint";
 export component Glyph inherits Rectangle {
     in property <string> name;
     in property <color> tint: Theme.fg;
+    in property <image> picture;
     in property <length> size: 16px;
     width: size;
     height: size;
-    if name != "": Path {
+    if picture.width > 0: Image {
+        source: root.picture;
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+    }
+    if name != "" && picture.width == 0: Path {
         width: 100%;
         height: 100%;
         viewbox-width: 24;

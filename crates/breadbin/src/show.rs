@@ -129,12 +129,11 @@ pub fn act(act: Act) -> Option<(&'static str, &'static str, &'static str)> {
         Act::Hidden => ("hidden", "hide", "Hidden files"),
         Act::Terminal => ("terminal", "term", "Open terminal here"),
         Act::CopyPath => ("copy_path", "text", "Copy path"),
-        Act::OpenWith
-        | Act::NewTab
-        | Act::CloseTab
-        | Act::Extract
-        | Act::Compress
-        | Act::Properties => return None,
+        Act::OpenWith => ("open_with", "bolt", "Open with"),
+        Act::Extract => ("extract", "box", "Extract here"),
+        Act::Compress => ("compress", "box", "Compress"),
+        Act::Properties => ("properties", "gear", "Properties"),
+        Act::NewTab | Act::CloseTab => return None,
     })
 }
 

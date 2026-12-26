@@ -20,6 +20,7 @@ export struct Row {
     selected: bool,
     current: bool,
     faint: bool,
+    picture: image,
 }
 
 export struct Place {
@@ -44,6 +45,8 @@ export global Act {
     callback pick(int, bool, bool);
     callback open(int);
     callback drag(int);
+    // This one can be seen, so its picture is wanted.
+    callback need(int);
     // The folder that something is dragged over: a row, or a place.
     callback over(int, string);
     // Where the menu goes, and what is under it, or -1.
@@ -106,6 +109,8 @@ component Line inherits Rectangle {
     border-width: file.current ? Theme.border-thin : Theme.border-none;
     border-color: Theme.line-hover;
     opacity: file.faint ? 0.55 : 1;
+    init => { Act.need(root.index); }
+    changed file => { Act.need(root.index); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
@@ -120,7 +125,7 @@ component Line inherits Rectangle {
             spacing: Theme.space-large;
             if column.id == "name": VerticalLayout {
                 alignment: center;
-                Glyph { name: root.file.icon; tint: root.file.icon == "folder" ? Theme.accent : Theme.mute; }
+                Glyph { name: root.file.icon; picture: root.file.picture; tint: root.file.icon == "folder" ? Theme.accent : Theme.mute; }
             }
             Words {
                 text: root.file.cells[i];
@@ -142,6 +147,8 @@ component Tile inherits Rectangle {
     border-width: file.current ? Theme.border-thin : Theme.border-none;
     border-color: Theme.line-hover;
     opacity: file.faint ? 0.55 : 1;
+    init => { Act.need(root.index); }
+    changed file => { Act.need(root.index); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
@@ -152,6 +159,7 @@ component Tile inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: Theme.space-large;
         name: root.file.icon;
+        picture: root.file.picture;
         size: root.icon;
         tint: root.file.icon == "folder" ? Theme.accent : Theme.mute;
     }

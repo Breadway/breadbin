@@ -15,11 +15,13 @@ use std::{
 };
 
 use breadbin_core::{
-    Answer, Item, Kind, Step, Trash, Trouble,
+    Answer, Item, Kind, Step, Trash, Trouble, archive,
     config::{self, Act as Do, Click, Column as Col, Config, Dropping, Place as Side, View},
     disk,
     folder::{self, Entry},
-    make_folder, names, rename,
+    make_folder, names,
+    programs::{Program, Programs},
+    rename,
 };
 use chrono::Local;
 use slint::{
@@ -32,6 +34,7 @@ use crate::{
     drag::{Drags, Moved},
     keys::{self, Press},
     look, show,
+    thumbs::{self, Thumbs},
     watch::Watch,
     work::{self, Job, Question, Reply, Running, Said},
 };
@@ -74,6 +77,7 @@ struct Shown {
 enum Asked {
     Rename(PathBuf),
     NewFolder(PathBuf),
+    Compress(Vec<PathBuf>, PathBuf),
     Erase(Job),
     Work(bool),
     Close,
@@ -95,6 +99,8 @@ struct App {
     seen: Vec<usize>,
     selected: BTreeSet<OsString>,
     current: Option<usize>,
+    /// The rows that were drawn as selected or current.
+    marked: BTreeSet<usize>,
     anchor: usize,
     find: String,
     /// Letters typed to jump to a name, and when.
@@ -124,6 +130,12 @@ struct App {
     /// The folder under it, by its row or path, and where the mouse is.
     over: (Option<usize>, String),
     mouse: (f32, f32),
+    thumbs: Thumbs,
+    /// Small pictures of what is in this folder, and when it had changed.
+    pictures: HashMap<PathBuf, (u64, slint::Image)>,
+    programs: std::sync::Arc<std::sync::OnceLock<Programs>>,
+    /// The programs in the menu, and what they would open.
+    openers: (Vec<Program>, Vec<PathBuf>),
     /// Dropped, while the menu asks what to do with it.
     dropped: Option<(Vec<PathBuf>, PathBuf)>,
 }
@@ -233,6 +245,7 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         seen: Vec::new(),
         selected: BTreeSet::new(),
         current: None,
+        marked: BTreeSet::new(),
         anchor: 0,
         find: String::new(),
         jump: (String::new(), None),
@@ -257,7 +270,16 @@ pub fn run(folder: Option<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         over: (None, String::new()),
         mouse: (0.0, 0.0),
         dropped: None,
+        thumbs: Thumbs::new(|path, made| {
+            // Made into a picture for the window there, since that is not shared.
+            later(move |app| app.pictured(path, made));
+        }),
+        pictures: HashMap::new(),
+        programs: std::sync::Arc::default(),
+        openers: Default::default(),
     };
+    let programs = app.programs.clone();
+    thread::spawn(move || drop(programs.set(Programs::new())));
     app.knead = look::follow(|all| later(move |app| look::from_knead(&app.window, &all)));
     if !app.knead {
         look::from_wallpaper(&app.window);
@@ -356,6 +378,7 @@ fn connect(window: &Files) {
             }
         });
     });
+    act.on_need(|index| with(|app| app.need(index)));
     act.on_drag(|index| with(|app| app.drag(index)));
     act.on_over(|row, path| {
         with(|app| {
@@ -644,6 +667,8 @@ impl App {
             self.find.clear();
             self.problem.clear();
             self.all.clear();
+            self.thumbs.forget();
+            self.pictures.clear();
             self.window.set_writing(false);
             self.window.set_finding(false);
             self.window.set_found("".into());
@@ -786,28 +811,78 @@ impl App {
                 selected: self.selected.contains(shown.path.as_os_str()),
                 current: self.current == Some(n),
                 faint: shown.entry.hidden || self.cut.contains(&shown.path),
+                picture: self.picture_of(shown).unwrap_or_default(),
             }
         });
         let rows: Vec<Row> = rows.collect();
         self.rows.set_vec(rows);
+        self.marked = self.lit();
         self.tell();
     }
 
-    /// Only what is selected is different.
+    fn picture_of(&self, shown: &Shown) -> Option<slint::Image> {
+        let (changed, picture) = self.pictures.get(&shown.path)?;
+        let current = *changed == thumbs::seconds(shown.entry.modified);
+        current.then(|| picture.clone())
+    }
+
+    /// A file has come into view.
+    fn need(&mut self, index: i32) {
+        let shown = usize::try_from(index).ok().and_then(|i| self.get(i));
+        let Some(shown) = shown.filter(|s| !s.entry.folder && thumbs::can(&s.entry.ending()))
+        else {
+            return;
+        };
+        let (path, changed) = (shown.path.clone(), thumbs::seconds(shown.entry.modified));
+        if self
+            .pictures
+            .get(&path)
+            .is_none_or(|(known, _)| *known != changed)
+        {
+            // Empty until it is made, and if it cannot be.
+            self.pictures
+                .insert(path.clone(), (changed, slint::Image::default()));
+            self.thumbs.ask(path, changed);
+        }
+    }
+
+    fn pictured(&mut self, path: PathBuf, made: Option<image::RgbaImage>) {
+        let (Some(made), Some(known)) = (made, self.pictures.get_mut(&path)) else {
+            return;
+        };
+        let (w, h) = made.dimensions();
+        let pixels = slint::SharedPixelBuffer::clone_from_slice(made.as_raw(), w, h);
+        known.1 = slint::Image::from_rgba8(pixels);
+        let picture = known.1.clone();
+        let at = self.seen.iter().position(|i| self.all[*i].path == path);
+        if let Some((at, mut row)) = at.and_then(|at| Some((at, self.rows.row_data(at)?))) {
+            row.picture = picture;
+            self.rows.set_row_data(at, row);
+        }
+    }
+
+    /// The rows that are selected or have the keys.
+    fn lit(&self) -> BTreeSet<usize> {
+        let chosen = |i: &usize| self.selected.contains(self.all[*i].path.as_os_str());
+        let all = self.seen.iter().enumerate().filter(|(_, i)| chosen(i));
+        all.map(|(n, _)| n).chain(self.current).collect()
+    }
+
+    /// Only what is selected is different, so only those rows are touched.
     fn mark(&mut self) {
-        for n in 0..self.seen.len() {
-            let Some(mut row) = self.rows.row_data(n) else {
-                break;
+        let now = self.lit();
+        for n in now.union(&self.marked) {
+            let (Some(mut row), Some(i)) = (self.rows.row_data(*n), self.seen.get(*n)) else {
+                continue;
             };
-            let selected = self
-                .selected
-                .contains(self.all[self.seen[n]].path.as_os_str());
-            let current = self.current == Some(n);
+            let selected = self.selected.contains(self.all[*i].path.as_os_str());
+            let current = self.current == Some(*n);
             if (row.selected, row.current) != (selected, current) {
                 (row.selected, row.current) = (selected, current);
-                self.rows.set_row_data(n, row);
+                self.rows.set_row_data(*n, row);
             }
         }
+        self.marked = now;
         self.tell();
     }
 
@@ -1006,6 +1081,9 @@ impl App {
             let fits = |act: &Do| match act {
                 Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
                 Do::Rename => chosen.len() == 1,
+                Do::OpenWith => some && chosen.iter().all(|s| !s.entry.folder),
+                Do::Compress => some,
+                Do::Extract => some && chosen.iter().all(|s| archive::is_archive(&s.path)),
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 _ => true,
             };
@@ -1062,6 +1140,14 @@ impl App {
                 let rest = MORE.with(|more| more.take());
                 self.window.set_menu(list(rest));
                 self.window.set_menu_open(true);
+            }
+            ("with", n) => {
+                let (programs, files) = std::mem::take(&mut self.openers);
+                if let Some(program) = n.parse().ok().and_then(|n: usize| programs.get(n)) {
+                    let mut args = vec!["launch".into(), program.file.clone().into_os_string()];
+                    args.extend(files.into_iter().map(PathBuf::into_os_string));
+                    self.launch(OsStr::new("gio"), &args);
+                }
             }
             ("restore", _) => {
                 let items = self.chosen().into_iter().filter_map(|s| s.item.clone());
@@ -1164,6 +1250,37 @@ impl App {
                     choices,
                 );
             }
+            Do::OpenWith => self.open_with(),
+            Do::Extract => {
+                if let Location::Folder(at) = self.at.clone() {
+                    let mut all = self.chosen_paths();
+                    all.retain(|p| archive::is_archive(p));
+                    self.queue(Job::Extract(all, at));
+                }
+            }
+            Do::Compress => {
+                let (chosen, Location::Folder(at)) = (self.chosen_paths(), self.at.clone()) else {
+                    return;
+                };
+                let stem = match chosen.as_slice() {
+                    [] => return,
+                    [one] => one.file_name(),
+                    _ => at.file_name(),
+                };
+                let stem = stem.unwrap_or(OsStr::new("Archive")).to_string_lossy();
+                let name = Some((format!("{stem}.zip"), stem.len() as i32));
+                let choices = vec![primary("ok", "Compress"), choice("", "Cancel")];
+                let text = "The ending says which kind: .zip, .7z, .tar.zst or .tar.gz.";
+                self.ask(
+                    Asked::Compress(chosen, at),
+                    "Compress",
+                    text,
+                    name,
+                    false,
+                    choices,
+                );
+            }
+            Do::Properties => self.properties(),
             Do::Undo => {
                 if self.running.is_none()
                     && let Some(steps) = self.done.pop()
@@ -1238,6 +1355,90 @@ impl App {
         let files: Vec<OsString> = files.map(|s| s.path.clone().into()).collect();
         for file in files {
             self.launch(OsStr::new("xdg-open"), &[file]);
+        }
+    }
+
+    fn open_with(&mut self) {
+        let files = self.chosen_paths();
+        let Some(first) = files.first() else {
+            return;
+        };
+        let programs = self.programs.get_or_init(Programs::new);
+        let all = programs.openers(&programs.kind(first));
+        if all.is_empty() {
+            return self.fail("No program here is known to open that");
+        }
+        let entries = all.iter().take(12).enumerate().map(|(n, p)| Choice {
+            icon: "bolt".into(),
+            ..choice(&format!("with:{n}"), &p.name)
+        });
+        self.window.set_menu(list(entries.collect()));
+        self.window.set_menu_open(true);
+        self.openers = (all, files);
+    }
+
+    fn properties(&mut self) {
+        let mut paths = self.chosen_paths();
+        if let (true, Location::Folder(at)) = (paths.is_empty(), &self.at) {
+            paths.push(at.clone());
+        }
+        let [path] = paths.as_slice() else {
+            return self.fail("Choose one thing to see its properties");
+        };
+        let path = path.clone();
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
+        let entry = match Entry::read(&path, name.clone()) {
+            Ok(entry) => entry,
+            Err(error) => return self.fail(&work::reason(&error)),
+        };
+        let mut lines = vec![format!("In: {}", path.parent().unwrap_or(&path).display())];
+        if let Ok(to) = fs::read_link(&path) {
+            lines.push(format!("Link to: {}", to.display()));
+        }
+        lines.push(format!(
+            "Kind: {}",
+            self.programs.get_or_init(Programs::new).kind(&path)
+        ));
+        for column in [
+            Col::Size,
+            Col::Modified,
+            Col::Created,
+            Col::Owner,
+            Col::Permissions,
+        ] {
+            let shown = Shown {
+                entry: entry.clone(),
+                path: path.clone(),
+                item: None,
+            };
+            let cell = self.cell(&shown, column);
+            if !cell.is_empty() {
+                lines.push(format!("{}: {cell}", show::title(column)));
+            }
+        }
+        let title = name.to_string_lossy().into_owned();
+        let choices = vec![primary("stay", "Close")];
+        self.ask(
+            Asked::Close,
+            &title,
+            &lines.join("\n"),
+            None,
+            false,
+            choices,
+        );
+        if entry.folder {
+            // Counted meanwhile, which can take a while.
+            thread::spawn(move || {
+                let (files, bytes) = folder::measure(&path);
+                later(move |app| {
+                    let same = app.window.get_ask_title() == title;
+                    if same && matches!(app.asked, Some(Asked::Close)) {
+                        let inside = format!("Inside: {files} files, {}", show::size(bytes));
+                        let text = format!("{}\n{inside}", app.window.get_ask_text());
+                        app.window.set_ask_text(text.into());
+                    }
+                });
+            });
         }
     }
 
@@ -1462,6 +1663,7 @@ impl App {
     fn queue(&mut self, job: Job) {
         let nothing = match &job {
             Job::Transfer { from: all, .. } | Job::Trash(all) | Job::Erase(all) => all.is_empty(),
+            Job::Extract(all, _) | Job::Compress(all, _) => all.is_empty(),
             Job::Restore(all) | Job::EraseItems(all) => all.is_empty(),
             Job::Undo(_) => false,
         };
@@ -1688,6 +1890,13 @@ impl App {
                 }
                 rename(&path, OsStr::from_bytes(text.as_bytes()))
             }
+            Asked::Compress(all, at) => {
+                if let Err(error) = names::check(OsStr::new(text)) {
+                    return self.fail(&work::reason(&error));
+                }
+                self.wanted = Some(text.into());
+                return self.queue(Job::Compress(all, at.join(text)));
+            }
             Asked::NewFolder(at) => match names::check(OsStr::new(text)) {
                 Ok(()) => make_folder(&at.join(text)),
                 Err(e) => Err(e),
@@ -1709,7 +1918,11 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 20] = [
+const ALL: [Do; 24] = [
+    Do::OpenWith,
+    Do::Extract,
+    Do::Compress,
+    Do::Properties,
     Do::Back,
     Do::Forward,
     Do::Up,
