@@ -43,6 +43,9 @@ export global Act {
     callback go(string);
     callback pick(int, bool, bool);
     callback open(int);
+    callback drag(int);
+    // The folder that something is dragged over: a row, or a place.
+    callback over(int, string);
     // Where the menu goes, and what is under it, or -1.
     callback menu(int, length, length);
     callback choose(string);
@@ -58,16 +61,35 @@ export global Act {
 component Spot inherits TouchArea {
     in property <int> index;
     in property <bool> single;
+    in property <bool> selected;
+    property <length> from-x;
+    property <length> from-y;
+    // Pressed on one of many that are selected, which may be a drag of all.
+    property <bool> waiting;
+    property <bool> gone;
+    changed has-hover => { Act.over(self.has-hover ? root.index : -1, ""); }
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-            Act.pick(root.index, event.modifiers.control, event.modifiers.shift);
+            root.from-x = self.mouse-x;
+            root.from-y = self.mouse-y;
+            root.gone = false;
+            root.waiting = root.selected && !event.modifiers.control && !event.modifiers.shift;
+            if (!root.waiting) {
+                Act.pick(root.index, event.modifiers.control, event.modifiers.shift);
+            }
         }
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
             Act.menu(root.index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
-        if (root.single && event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.has-hover
-            && !event.modifiers.control && !event.modifiers.shift) {
-            Act.open(root.index);
+        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.has-hover && !root.gone) {
+            if (root.waiting) { Act.pick(root.index, false, false); }
+            if (root.single && !event.modifiers.control && !event.modifiers.shift) { Act.open(root.index); }
+        }
+    }
+    moved => {
+        if (self.pressed && !root.gone && (abs(self.mouse-x - root.from-x) > 8px || abs(self.mouse-y - root.from-y) > 8px)) {
+            root.gone = true;
+            Act.drag(root.index);
         }
     }
     double-clicked => { if (!root.single) { Act.open(root.index); } }
@@ -89,7 +111,7 @@ component Line inherits Rectangle {
     accessible-item-index: index;
     accessible-item-selected: file.selected;
     accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; }
+    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
     HorizontalLayout {
         padding-left: Theme.space-large;
         for column[i] in root.columns: HorizontalLayout {
@@ -125,7 +147,7 @@ component Tile inherits Rectangle {
     accessible-item-index: index;
     accessible-item-selected: file.selected;
     accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; }
+    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
     Glyph {
         x: (parent.width - self.width) / 2;
         y: Theme.space-large;
@@ -222,7 +244,11 @@ component Sidebar inherits Rectangle {
                 }
                 Words { text: place.title; overflow: elide; horizontal-stretch: 1; }
             }
-            press := TouchArea { mouse-cursor: pointer; clicked => { Act.go(place.path); } }
+            press := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Act.go(place.path); }
+                changed has-hover => { Act.over(-1, self.has-hover ? place.path : ""); }
+            }
         }
     }
 }

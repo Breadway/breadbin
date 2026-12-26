@@ -10,9 +10,11 @@ description = "The files app for Bread OS"
 [dependencies]
 breadbin-core = { path = "../breadbin-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rustix = { version = "1", features = ["fs"] }
+raw-window-handle = "0.6"
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 serde_json = "1"
-slint = { version = "1.18", default-features = false, features = ["accessibility", "compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
+slint = { version = "1.18", default-features = false, features = ["accessibility", "compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software", "raw-window-handle-06"] }
+wayland-client = { version = "0.31", features = ["system"] }
 
 [build-dependencies]
 slint-build = "1.18"

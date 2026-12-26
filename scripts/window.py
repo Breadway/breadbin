@@ -11,7 +11,7 @@ HOME = os.environ["HOME"]
 assert HOME.startswith("/tmp/kn."), HOME
 sys.path.insert(0, os.environ["KNEAD_REPO"] + "/scripts")
 import smoke
-from smoke import CTRL, RIGHT, SHIFT, ask, check, shot, until, windows
+from smoke import CTRL, LEFT, RIGHT, SHIFT, ask, check, shot, until, windows
 
 KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
 KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
@@ -36,6 +36,75 @@ def read(name):
 
 def title():
     return next((w["title"] for w in ask({"request": "state"})["data"]["windows"].values()), None)
+
+
+def dragging(keys):
+    """Files to a folder here, to another program, and from it."""
+    pause = time.sleep
+    with open(CONFIG, "w") as f:
+        f.write("")
+    pause(1)
+    row = lambda name: 107 + 34 * (order().index(name))
+    folders = lambda: [n for n in names() if os.path.isdir(f"{TOP}/{n}")]
+    order = lambda: folders() + ["alpha.txt", "appears", "beta.png", "file2", "file10", "gamma.tar.gz"]
+
+    def drag(start, end, name):
+        keys.move(*start)
+        keys.button(LEFT, 1)
+        keys.glide(start, end, 30)
+        pause(0.5)
+        shot(name)
+        keys.button(LEFT, 0)
+        pause(0.8)
+
+    drag((400, row("beta.png")), (400, row("inner")), "drag-inside")
+    check("a drop on a folder asks", there("beta.png") and not there("inner/beta.png"))
+    shot("drop-menu")
+    keys.click(430, row("inner") + 22)
+    until("and moves", lambda: there("inner/beta.png") and not there("beta.png"), 3)
+    pause(0.6)
+    keys.tap("z", CTRL)
+    until("which can be undone", lambda: there("beta.png") and not there("inner/beta.png"), 3)
+    pause(0.6)
+    drag((400, row("beta.png")), (100, 121), "drag-trash")
+    until("a drop on the trash puts it there", lambda: not there("beta.png"), 3)
+    pause(0.6)
+    keys.tap("z", CTRL)
+    until("and back", lambda: there("beta.png"), 3)
+    pause(0.6)
+
+    # Another program, beside it.
+    write("../outside/their own.txt", "theirs")
+    log = HOME + "/drops"
+    env = {**os.environ, "GDK_BACKEND": "wayland", "NO_AT_BRIDGE": "1"}
+    before = len(windows())
+    app = subprocess.Popen([os.environ["KNEAD_REPO"] + "/scripts/dragapp.py", HOME + "/outside/their own.txt", log], env=env, stderr=subprocess.DEVNULL)
+    smoke.apps.append(app)
+    until("another program opens", lambda: len(windows()) == before + 1, 10)
+    pause(1.2)
+    all_windows = windows()
+    ours = min(all_windows.values(), key=lambda w: w["rect"]["x"])["rect"]
+    theirs = max(all_windows.values(), key=lambda w: w["rect"]["x"])["rect"]
+    middle = (round(theirs["x"] + theirs["w"] / 2), round(theirs["y"] + theirs["h"] / 2))
+    drag((300, row("alpha.txt")), middle, "drag-out")
+    until("a file can be dragged to another program", lambda: os.path.exists(log), 3)
+    said = open(log).read().split() if os.path.exists(log) else None
+    check("as the right one, once", said == ["file://" + TOP + "/alpha.txt"], said)
+    check("and it stays here", there("alpha.txt"))
+    empty = (round(ours["x"] + ours["w"] - 60), round(ours["y"] + ours["h"] - 200))
+    drag(middle, empty, "drag-in")
+    until("a file of another program is copied here", lambda: there("their own.txt"), 3)
+    check("and stays there", os.path.exists(HOME + "/outside/their own.txt"))
+    drag(middle, (300, row("other")), "drag-in-folder")
+    until("or to the folder it is dropped on", lambda: there("other/their own.txt"), 3)
+    app.kill()
+    app.wait()
+    smoke.apps.remove(app)
+    until("it leaves", lambda: len(windows()) == before)
+    pause(0.8)
+    keys.click(700, 900)
+    pause(0.3)
+    check("the window still works", title() == "files" and smoke.focused() is not None)
 
 
 def main():
@@ -183,6 +252,8 @@ def main():
         f.write('columns = ["name", "kind", "size", "permissions", "owner"]\n')
     pause(1)
     shot("columns")
+
+    dragging(keys)
 
     # A very full folder
     os.makedirs(TOP + "/full")

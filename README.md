@@ -4,7 +4,7 @@ The files app for Bread OS. In menus it is simply called Files.
 
 **Status: an early version.** It lists folders, copies, moves, renames, trashes
 and undoes. BOS ships Nautilus, and keeps it until breadbin can be trusted with
-real files. Not there yet: thumbnails, tabs, dragging, open with, archives,
+real files. Not there yet: thumbnails, tabs, open with, archives,
 searching below a folder, a socket, and events for breadd.
 
 ## Why
@@ -43,6 +43,7 @@ The file is `~/.config/breadbin/config.toml`. All of it is optional:
 ```toml
 view = "list"        # or "grid"
 click = "double"     # or "single"
+drop = "ask"         # or "move" or "copy", for files dragged to a folder here
 columns = ["name", "size", "modified"]   # also kind, created, owner, permissions
 
 [toolbar]
