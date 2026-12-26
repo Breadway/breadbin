@@ -1,0 +1,17 @@
+//! Everything breadbin does to files, with no window.
+//!
+//! Three rules hold everywhere here:
+//! - A file only appears under its name once it is whole.
+//! - Nothing is ever written over. What is replaced goes to the trash.
+//! - The original goes only after its copy is safely on the disk.
+
+pub mod disk;
+pub mod erase;
+pub mod names;
+pub mod transfer;
+pub mod trash;
+pub mod undo;
+
+pub use transfer::{Answer, Clash, Kind, Outcome, Problem, Progress, Trouble, Watcher, transfer};
+pub use trash::{Item, Trash};
+pub use undo::{Step, make_folder, rename, undo};

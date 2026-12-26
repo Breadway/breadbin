@@ -2,8 +2,9 @@
 
 The files app for Bread OS. In menus it is simply called Files.
 
-**Status: a plan. There is no code yet.** BOS ships Nautilus, and keeps it until
-breadbin can be trusted with real files.
+**Status: started.** `crates/breadbin-core` copies, moves, renames, trashes and
+undoes. There is no window yet. BOS ships Nautilus, and keeps it until breadbin
+can be trusted with real files.
 
 ## Why
 
@@ -51,5 +52,18 @@ Later: network places, breadcloud, and the open and save windows of other apps.
 
 ### Safety
 
-Files are never lost. Copying and moving are tested against full disks, missing
-permissions, links and interruptions, on made-up files, before anything real.
+Files are never lost:
+
+- A file only appears under its name once it is whole.
+- Nothing is written over. What is replaced goes to the trash.
+- When something moves to another disk, the original goes only after its copy is
+  safely there, and stays if it changed meanwhile.
+- Undo puts things back, and never removes anything for good.
+
+This is tested on made-up files, against full, separate and read-only disks,
+missing permissions, links, stopping at any moment, and being killed half way.
+
+```sh
+cargo test --workspace
+scripts/test-disks.sh   # small disks in memory, only seen by the test
+```
