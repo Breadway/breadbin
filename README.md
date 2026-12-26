@@ -1,0 +1,55 @@
+# breadbin
+
+The files app for Bread OS. In menus it is simply called Files.
+
+**Status: a plan. There is no code yet.** BOS ships Nautilus, and keeps it until
+breadbin can be trusted with real files.
+
+## Why
+
+Nautilus and Dolphin cannot be themed to match BOS, and cannot be controlled the
+way a program of our own can.
+
+## Design
+
+This is a proposal, and can still change.
+
+- Rust and Slint. It works in Hyprland and in Knead.
+- It uses the shell's theme files, and colours that follow the wallpaper.
+- Everything the window can do, a command and a socket can do too.
+- breadd hears what happens, and Lua can add actions.
+
+### Configuration
+
+One readable file, used as soon as it is saved. A mistake in it is reported, and
+the last working version stays in use. Changes made in the window, such as
+dragging a column, go to the same file and leave comments alone. The defaults
+are good enough that nobody has to open it.
+
+- Columns: which ones, their order and width
+- Controls: which buttons, their order, and where they sit, if anywhere
+- Right-click menu: which entries, their order, how many show before More, and
+  entries of your own
+- Sidebar and path bar: what is in them, and on which side, or hidden
+- View, sorting, spacing, icon size, and what a click does
+- Every key
+
+Columns and view options can be set for everything, or for one folder.
+
+### First version
+
+- List and grid, thumbnails, tabs, places and USB drives
+- Copy, move, rename and new folder, with progress and undo
+- Trash, and a clear question before anything is deleted for good
+- A choice when names clash
+- Drag and drop with other apps, and the clipboard
+- Open with, and default apps
+- Search by name, and by meaning through breadsearch
+- Open and extract archives
+
+Later: network places, breadcloud, and the open and save windows of other apps.
+
+### Safety
+
+Files are never lost. Copying and moving are tested against full disks, missing
+permissions, links and interruptions, on made-up files, before anything real.
