@@ -5,6 +5,7 @@ mod disks;
 mod drag;
 mod keys;
 mod look;
+mod peek;
 mod pick;
 mod portal;
 mod show;

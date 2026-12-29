@@ -63,6 +63,7 @@ export global Act {
     callback menu(int, length, length);
     callback menu-at(length, length);
     callback choose(string);
+    callback stop-looking;
     callback columns(length, length);
     // With a finger: a short touch, and a long one.
     callback tap(int);
@@ -482,6 +483,89 @@ component Question inherits Rectangle {
     }
 }
 
+// What is in a file, above everything but menus and questions.
+component Peek inherits Rectangle {
+    in property <string> title;
+    in property <string> about;
+    in property <string> note;
+    in property <string> icon;
+    in property <string> kind;
+    in property <image> picture;
+    in property <[string]> lines;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
+    // What is in it comes in once it is known.
+    property <float> known: kind != "" ? 1 : 0;
+    animate known { duration: kind != "" ? Motion.move : 0ms; easing: ease-out; }
+    background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
+    TouchArea { enabled: !root.still; clicked => { Act.stop-looking(); } }
+    Rectangle {
+        width: min(1100px, parent.width - 48px);
+        height: parent.height - 48px;
+        y: 24px + (1 - root.shown) * 40px;
+        transform-scale: 0.88 + 0.12 * root.shown;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        TouchArea { enabled: !root.still; }
+        VerticalLayout {
+            padding: Theme.space-gutter;
+            spacing: Theme.space-wide;
+            HorizontalLayout {
+                spacing: Theme.space-large;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-tight;
+                    Words { text: root.title; font-size: Theme.text-heading; overflow: elide; }
+                    Words { text: root.about; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
+                }
+                Button { icon: "x"; label: "Close"; still: root.still; clicked => { Act.stop-looking(); } }
+            }
+            room := Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                opacity: root.known;
+                if root.kind == "picture": Image {
+                    source: root.picture;
+                    // Small ones stay as they are.
+                    width: min(parent.width, self.source.width * 1px);
+                    height: min(parent.height, self.source.height * 1px);
+                    image-fit: contain;
+                    transform-scale: 0.96 + 0.04 * root.known;
+                }
+                if root.kind == "text": ListView {
+                    for line in root.lines: Text {
+                        width: room.width - Theme.space-wide;
+                        text: line;
+                        color: Theme.fg;
+                        font-family: Theme.mono;
+                        font-size: Theme.text-label;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.kind == "icon": Glyph {
+                    name: root.icon;
+                    size: 96px;
+                    tint: root.icon == "folder" ? Theme.accent : Theme.mute;
+                    transform-scale: 0.8 + 0.2 * root.known;
+                }
+            }
+            if root.note != "": Words {
+                text: root.note;
+                opacity: root.known;
+                color: Theme.mute;
+                font-size: Theme.text-note;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
 // Folders that the path could go on with.
 component Hints inherits Rectangle {
     in property <[string]> names;
@@ -733,6 +817,19 @@ export component Files inherits Window {
     in property <int> save-stem;
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
+
+    // A quick look at a file. The kind is picture, text or icon, or empty
+    // while it is being made.
+    in property <bool> peek-open;
+    in property <string> peek-title;
+    in property <string> peek-about;
+    in property <string> peek-note;
+    in property <string> peek-icon;
+    in property <string> peek-kind;
+    in property <image> peek-picture;
+    in property <[string]> peek-lines;
+    out property <float> peek-shown: peek-open ? 1 : 0;
+    animate peek-shown { duration: Motion.move; easing: Curve.usual; }
 
     in property <bool> asking;
     in property <string> ask-title;
@@ -1129,6 +1226,14 @@ export component Files inherits Window {
         }
     }
     if root.veil > 0: Rectangle { background: Theme.bg; opacity: root.veil * 0.85; }
+
+    if peek-shown > 0: Peek {
+        shown: root.peek-shown;
+        still: !root.peek-open;
+        title: root.peek-title; about: root.peek-about; note: root.peek-note;
+        icon: root.peek-icon; kind: root.peek-kind;
+        picture: root.peek-picture; lines: root.peek-lines;
+    }
 
     if hints-shown > 0: Hints {
         property <bool> below: root.toolbar != "bottom";

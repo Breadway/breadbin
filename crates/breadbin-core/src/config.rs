@@ -78,6 +78,8 @@ pub enum Act {
     Refresh,
     Open,
     OpenWith,
+    /// What is in it, without opening it.
+    Look,
     NewTab,
     CloseTab,
     NextTab,
@@ -232,7 +234,7 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, NewTab, OpenWith, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract,
+                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract,
                 Compress, Terminal, CopyPath, Properties, Columns, OnlyHere,
             ],
             most: 8,
@@ -263,7 +265,8 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 20] = [
+const KEYS: [(Act, &str); 21] = [
+    (Act::Look, "Space"),
     (Act::Back, "Alt+Left"),
     (Act::Forward, "Alt+Right"),
     (Act::Up, "Alt+Up"),

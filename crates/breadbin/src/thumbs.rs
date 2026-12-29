@@ -108,45 +108,40 @@ fn thumb(path: &Path, changed: u64) -> Option<RgbaImage> {
     let name = format!("{:x}.png", md5::compute(&uri));
     let known = ["large", "x-large", "xx-large"].map(|size| cache.join(size).join(&name));
     if let Some(known) = known.iter().find(|k| is_current(k, changed)) {
-        return Some(image::open(known).ok()?.thumbnail(SIZE, SIZE).into_rgba8());
+        return Some(shrink(image::open(known).ok()?, SIZE).into_rgba8());
     }
-    let ending = path.extension()?.to_string_lossy().to_lowercase();
-    let made = match kind(&ending)? {
-        Kind::Picture => picture(path)?,
-        Kind::Video => {
-            // Said to be a file, so that a name cannot mean anything else.
-            let mut name = std::ffi::OsString::from("file:");
-            name.push(path);
-            let size = "scale=256:256:force_original_aspect_ratio=decrease";
-            let mut ffmpeg = limited("ffmpeg");
-            ffmpeg
-                .args(["-v", "error", "-nostdin", "-ss", "1", "-i"])
-                .arg(name);
-            ffmpeg.args([
-                "-frames:v",
-                "1",
-                "-vf",
-                size,
-                "-f",
-                "image2pipe",
-                "-c:v",
-                "png",
-                "-",
-            ]);
-            from_program(ffmpeg)?
-        }
-        Kind::Pdf => {
-            let mut pdf = limited("pdftoppm");
-            pdf.args(["-png", "-singlefile", "-scale-to", "256"])
-                .arg(path);
-            from_program(pdf)?
-        }
-    };
-    let made = made.thumbnail(SIZE, SIZE).into_rgba8();
+    let made = make(path, SIZE)?;
     if !path.starts_with(&cache) {
         let _ = keep(&made, &cache.join("large"), &name, &uri, changed);
     }
     Some(made)
+}
+
+/// Never bigger than it was.
+fn shrink(picture: DynamicImage, size: u32) -> DynamicImage {
+    if picture.width() <= size && picture.height() <= size {
+        return picture;
+    }
+    picture.thumbnail(size, size)
+}
+
+/// A picture of a file, with sides of at most this.
+pub fn make(path: &Path, size: u32) -> Option<RgbaImage> {
+    let ending = path.extension()?.to_string_lossy().to_lowercase();
+    let made = match kind(&ending)? {
+        Kind::Picture => picture(path, size)?,
+        Kind::Video => {
+            // The first moment is often black, but a short one has no other.
+            from_program(still(path, size, "1")).or_else(|| from_program(still(path, size, "0")))?
+        }
+        Kind::Pdf => {
+            let mut pdf = limited("pdftoppm");
+            pdf.args(["-png", "-singlefile", "-scale-to", &size.to_string()])
+                .arg(path);
+            from_program(pdf)?
+        }
+    };
+    Some(shrink(made, size).into_rgba8())
 }
 
 fn is_current(path: &Path, changed: u64) -> bool {
@@ -160,18 +155,30 @@ fn is_current(path: &Path, changed: u64) -> bool {
     read() == Some(true)
 }
 
-fn picture(path: &Path) -> Option<DynamicImage> {
+fn picture(path: &Path, size: u32) -> Option<DynamicImage> {
     if path.metadata().ok()?.len() > MOST {
         return None;
     }
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let turned = decoder.orientation().ok()?;
-    let mut picture = DynamicImage::from_decoder(decoder)
-        .ok()?
-        .thumbnail(SIZE, SIZE);
+    let mut picture = shrink(DynamicImage::from_decoder(decoder).ok()?, size);
     picture.apply_orientation(turned);
     Some(picture)
+}
+
+/// The picture in a video at this second.
+fn still(path: &Path, size: u32, second: &str) -> Command {
+    // Said to be a file, so that a name cannot mean anything else.
+    let mut name = std::ffi::OsString::from("file:");
+    name.push(path);
+    let size =
+        format!("scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease");
+    let mut ffmpeg = limited("ffmpeg");
+    ffmpeg.args(["-v", "error", "-nostdin", "-ss", second, "-i"]);
+    ffmpeg.arg(name).args(["-frames:v", "1", "-vf", &size]);
+    ffmpeg.args(["-f", "image2pipe", "-c:v", "png", "-"]);
+    ffmpeg
 }
 
 fn limited(program: &str) -> Command {

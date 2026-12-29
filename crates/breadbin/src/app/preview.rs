@@ -419,6 +419,17 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "A quick look comes up, and follows the keys",
+        &[
+            Run(|a| select_and(a, "ciabatta.txt", Do::Look)),
+            Wait(1400),
+            Run(|a| a.step(1, false)),
+            Wait(1100),
+            Run(App::stop_looking),
+            Wait(700),
+        ],
+    ),
+    (
         "A question comes up, and goes",
         &[
             Run(|a| select_and(a, "rye.txt", Do::Rename)),
