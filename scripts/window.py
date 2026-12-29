@@ -128,8 +128,46 @@ def control(keys, app):
     pause(0.6)
     check("Ctrl+W closes them", state()["tabs"] == 1 and app.poll() is None, state())
 
-    # Two sides
+    # Undo history
     import shutil
+    for name in ("one", "two", "three"):
+        write("past/" + name, name)
+    msg("go", path=TOP + "/past")
+    pause(0.6)
+    msg("rename", path=TOP + "/past/one", name="uno")
+    msg("rename", path=TOP + "/past/two", name="dos")
+    msg("rename", path=TOP + "/past/dos", name="deux")
+    msg("trash", paths=[TOP + "/past/three"])
+    until("four things are done", lambda: names("past") == ["deux", "uno"], 3)
+    pause(0.5)
+    past = lambda: msg("history")["data"][:4]
+    check("each is remembered", [p["title"] for p in past()] == ["Moved three to the trash", "Renamed dos to deux", "Renamed two to dos", "Renamed one to uno"], past())
+    check("one that a later one needs says so", [p["why_not"] for p in past()] == [None, None, "Something later needs it: Renamed dos to deux", None], past())
+    keys.tap("z", CTRL, SHIFT)
+    pause(0.8)
+    shot("history")
+    msg("undo", id=past()[2]["id"])
+    pause(0.5)
+    check("and stays", names("past") == ["deux", "uno"], names("past"))
+    for _ in range(3):
+        keys.tap("down")
+    keys.tap("\n")
+    until("an older one is undone by itself", lambda: names("past") == ["deux", "one"], 3)
+    pause(0.6)
+    write("past/two", "in the way")
+    write("past/dos", "in the way")
+    check("what is in the way is said", past()[1]["why_not"] == "Something else has the old name now", past())
+    os.remove(TOP + "/past/dos")
+    keys.tap("esc")
+    pause(0.5)
+    keys.tap("z", CTRL)
+    until("Ctrl+Z still takes back the last", lambda: names("past") == ["deux", "one", "three", "two"], 3)
+    pause(0.6)
+    msg("go", path=TOP)
+    shutil.rmtree(TOP + "/past")
+    pause(0.6)
+
+    # Two sides
     for name in ("a/one.txt", "a/two.txt", "b/three.txt", "b/deep/x.txt"):
         write("sides/" + name, name)
     msg("go", path=TOP + "/sides/a")

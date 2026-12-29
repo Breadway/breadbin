@@ -48,6 +48,7 @@ mod complete;
 mod face;
 mod looking;
 mod naming;
+mod past;
 pub mod preview;
 mod sides;
 
@@ -171,7 +172,8 @@ struct App {
     about: (&'static str, serde_json::Value),
     asked: Option<Asked>,
     closing: bool,
-    done: Vec<Vec<Step>>,
+    done: Vec<past::Past>,
+    history: past::History,
     watch: Option<Watch>,
     always: Vec<Option<i32>>,
     /// Knead tells the colours, so the wallpaper's are not needed.
@@ -434,6 +436,7 @@ pub fn run(
         asked: None,
         closing: false,
         done: Vec::new(),
+        history: past::History::default(),
         watch,
         always: Vec::new(),
         knead: false,
@@ -649,6 +652,8 @@ fn connect(window: &Files) {
         with(|app| done = app.path_key(&text));
         done
     });
+    act.on_undo_one(|id| with(|app| app.undo_one(id as u64)));
+    act.on_hide_history(|| with(App::hide_history));
     act.on_name_on(|| with(App::name_on));
     act.on_give_names(|| with(App::give_names));
     act.on_stop_naming(|| with(App::stop_naming));
@@ -951,6 +956,7 @@ impl App {
             look::from_wallpaper(&self.window);
         }
         self.on_both(Self::read);
+        self.look_back();
     }
 
     // Folders
@@ -1656,14 +1662,22 @@ impl App {
             }
             "rename_all" => self.name_all(&paths("paths")?, request)?,
             "rename" => {
-                let step = rename(&path(text("path")?)?, OsStr::new(text("name")?));
-                self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
+                let (from, name) = (path(text("path")?)?, text("name")?);
+                let step = rename(&from, OsStr::new(name)).map_err(|e| work::reason(&e))?;
+                let about = json!({ "paths": [from], "to": name });
+                self.keep_done("renamed", &about, vec![step]);
                 self.on_both(Self::read);
             }
             "new_folder" => {
-                let step = make_folder(&path(text("path")?)?);
-                self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
-                self.read();
+                let at = path(text("path")?)?;
+                let step = make_folder(&at).map_err(|e| work::reason(&e))?;
+                self.keep_done("made", &json!({ "paths": [at] }), vec![step]);
+                self.on_both(Self::read);
+            }
+            "history" => return Ok(self.history_list()),
+            "undo" => {
+                let id = request["id"].as_u64();
+                self.undo_one(id.ok_or("id has to be a number from history")?);
             }
             "answer" => {
                 let id = text("answer")?.to_owned();
@@ -1749,6 +1763,10 @@ impl App {
             if text == char::from(Key::Escape).to_string() {
                 self.answer("", "", false);
             }
+            return true;
+        }
+        if self.window.get_past_open() {
+            self.history_key(text);
             return true;
         }
         if self.window.get_naming_open() {
@@ -2120,12 +2138,9 @@ impl App {
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
             Do::Undo => {
-                if self.running.is_none()
-                    && let Some(steps) = self.done.pop()
-                {
-                    self.queue(Job::Undo(steps));
-                }
+                self.undo_last();
             }
+            Do::History => self.show_history(),
             Do::SelectAll if self.pick.as_ref().is_some_and(|p| !p.many) => {}
             Do::SelectAll => {
                 let all = self.seen.iter().map(|i| self.all[*i].path.clone().into());
@@ -2952,6 +2967,9 @@ impl App {
                 self.window.set_job("".into());
                 let (event, mut data) = std::mem::take(&mut self.about);
                 data["problems"] = json!(problems.len());
+                if !undone {
+                    self.keep_done(event, &data, steps);
+                }
                 talk::tell(event, data);
                 if self.closing {
                     let _ = slint::quit_event_loop();
@@ -2960,9 +2978,7 @@ impl App {
                 if matches!(self.asked, Some(Asked::Close)) {
                     self.close_question();
                 }
-                if !undone && !steps.is_empty() {
-                    self.done.push(steps);
-                }
+                self.look_back();
                 self.on_both(Self::read);
                 self.next_job();
                 if let Some(first) = problems.first() {
@@ -3147,8 +3163,12 @@ impl App {
         match made {
             Ok(step) => {
                 self.wanted = Some(text.into());
-                self.done.push(vec![step]);
-                self.read();
+                let (event, about) = match &step {
+                    Step::Moved { from, .. } => ("renamed", json!({ "paths": [from], "to": text })),
+                    _ => ("made", json!({ "paths": [text] })),
+                };
+                self.keep_done(event, &about, vec![step]);
+                self.on_both(Self::read);
             }
             Err(error) => self.fail(&work::reason(&error)),
         }
@@ -3160,7 +3180,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 34] = [
+const ALL: [Do; 35] = [
+    Do::History,
     Do::Split,
     Do::OtherSide,
     Do::CopyAcross,

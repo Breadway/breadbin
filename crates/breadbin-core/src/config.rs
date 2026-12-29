@@ -97,6 +97,8 @@ pub enum Act {
     Trash,
     Erase,
     Undo,
+    /// Everything that was done, to undo any of it.
+    History,
     SelectAll,
     Search,
     Path,
@@ -272,7 +274,8 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 25] = [
+const KEYS: [(Act, &str); 26] = [
+    (Act::History, "Ctrl+Shift+Z"),
     (Act::Split, "F3"),
     (Act::OtherSide, "Tab"),
     (Act::CopyAcross, "Ctrl+Shift+C"),

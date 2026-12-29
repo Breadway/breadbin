@@ -91,6 +91,12 @@ Space shows what is in a file: pictures, PDFs, a still picture of a video, or
 the start of a text. The arrow keys go on to other files meanwhile, Enter opens
 the file, and Space or Escape closes the look. In the config file it is `look`.
 
+### Undo history
+
+Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
+undone by itself, unless something later needs it or its files have changed, and
+then it says so. In the config file it is `history`.
+
 ### Two sides
 
 F3 shows a second folder beside the first, and one again. Each side has its own
@@ -137,6 +143,8 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `extract` | `paths`, `into` |
 | `compress` | `paths`, `to` |
 | `rename` | `path`, `name` |
+| `history` | |
+| `undo` | `id`, from `history` |
 | `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |
 | `new_folder` | `path` |
 | `answer` | `answer`, one of those in `state`, and `text` or `all` |
