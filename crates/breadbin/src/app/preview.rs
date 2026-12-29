@@ -439,6 +439,23 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "Many names at once, seen before they are given",
+        &[
+            Run(|a| {
+                a.act(Do::SelectAll);
+                a.act(Do::Rename);
+            }),
+            Wait(1300),
+            Run(|a| {
+                a.window.set_naming_pattern("loaf {nn}".into());
+                a.name_on();
+            }),
+            Wait(1600),
+            Run(App::stop_naming),
+            Wait(700),
+        ],
+    ),
+    (
         "One about deleting for good shakes",
         &[
             Run(|a| {

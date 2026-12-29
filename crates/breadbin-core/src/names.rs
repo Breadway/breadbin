@@ -56,6 +56,12 @@ fn split(name: &[u8], folder: bool) -> (&[u8], &[u8]) {
     }
 }
 
+/// The same for a name that is text.
+pub fn parts(name: &str, folder: bool) -> (&str, &str) {
+    // It is only ever split at a dot, which is never inside a letter.
+    name.split_at(split(name.as_bytes(), folder).0.len())
+}
+
 /// `report.pdf` as `report (2).pdf`, kept short enough.
 fn numbered(name: &OsStr, folder: bool, n: u32) -> OsString {
     let (stem, end) = split(name.as_bytes(), folder);

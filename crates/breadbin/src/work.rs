@@ -15,6 +15,7 @@ use std::{
 use breadbin_core::{
     Answer, Clash, Item, Kind, Problem, Progress, Step, Trash, Trouble, Watcher,
     archive::{compress, extract},
+    bulk::rename_all,
     erase::erase,
     transfer, undo,
 };
@@ -28,6 +29,8 @@ pub enum Job {
         from: Vec<PathBuf>,
         into: PathBuf,
     },
+    /// All of them, or none.
+    Rename(Vec<(PathBuf, PathBuf)>),
     Trash(Vec<PathBuf>),
     Erase(Vec<PathBuf>),
     /// Out of the trash, where it was.
@@ -51,6 +54,10 @@ impl Job {
                 };
                 (event, json!({ "paths": from, "into": into }))
             }
+            Self::Rename(all) => {
+                let (from, to): (Vec<_>, Vec<_>) = all.iter().cloned().unzip();
+                ("renamed", json!({ "paths": from, "to": to }))
+            }
             Self::Trash(all) => ("trashed", json!({ "paths": all })),
             Self::Erase(all) => ("erased", json!({ "paths": all })),
             Self::EraseItems(all) => ("erased", json!({ "paths": from(all) })),
@@ -67,6 +74,7 @@ impl Job {
                 kind: Kind::Copy, ..
             } => "Copying",
             Self::Transfer { .. } => "Moving",
+            Self::Rename(_) => "Renaming",
             Self::Trash(_) => "Moving to the trash",
             Self::Erase(_) | Self::EraseItems(_) => "Deleting",
             Self::Restore(_) => "Putting back",
@@ -261,6 +269,13 @@ fn run(job: Job, trash: &Trash, by: &mut Asker) -> (Vec<Step>, Vec<Problem>) {
         Job::Transfer { kind, from, into } => {
             let out = transfer(kind, &from, &into, trash, by);
             (out.steps, out.problems)
+        }
+        Job::Rename(all) => {
+            by.progress(Progress::default());
+            match rename_all(&all) {
+                Ok(steps) => (steps, Vec::new()),
+                Err(problems) => (Vec::new(), problems),
+            }
         }
         Job::Trash(all) => each(
             all,

@@ -46,6 +46,7 @@ use crate::{
 
 mod complete;
 mod looking;
+mod naming;
 pub mod preview;
 
 thread_local! {
@@ -126,6 +127,7 @@ struct App {
     /// What could be written next in the path, and which look for it counts.
     hints: complete::Hints,
     looks: looking::Looking,
+    names: naming::Names,
     completing: std::sync::Arc<std::sync::atomic::AtomicU64>,
     all: Vec<Shown>,
     /// The ones that are not hidden or filtered out, by their place in `all`.
@@ -383,6 +385,7 @@ pub fn run(
         looking: std::sync::Arc::default(),
         hints: complete::Hints::default(),
         looks: looking::Looking::default(),
+        names: naming::Names::default(),
         completing: std::sync::Arc::default(),
         all: Vec::new(),
         seen: Vec::new(),
@@ -609,6 +612,9 @@ fn connect(window: &Files) {
         with(|app| done = app.path_key(&text));
         done
     });
+    act.on_name_on(|| with(App::name_on));
+    act.on_give_names(|| with(App::give_names));
+    act.on_stop_naming(|| with(App::stop_naming));
     act.on_stop_looking(|| with(App::stop_looking));
     act.on_take_hint(|n| with(|app| app.take_hint(n as usize)));
     act.on_typed(|text| with(|app| app.typed(&text)));
@@ -1430,7 +1436,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "question": question, "undo": self.done.len() })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "question": question, "undo": self.done.len() })
     }
 
     /// Answer a script.
@@ -1561,6 +1567,7 @@ impl App {
                 let (all, to) = (paths("paths")?, path(text("to")?)?);
                 self.queue(Job::Compress(all, to));
             }
+            "rename_all" => self.name_all(&paths("paths")?, request)?,
             "rename" => {
                 let step = rename(&path(text("path")?)?, OsStr::new(text("name")?));
                 self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
@@ -1654,6 +1661,12 @@ impl App {
         if self.window.get_asking() {
             if text == char::from(Key::Escape).to_string() {
                 self.answer("", "", false);
+            }
+            return true;
+        }
+        if self.window.get_naming_open() {
+            if text == char::from(Key::Escape).to_string() {
+                self.stop_naming();
             }
             return true;
         }
@@ -1761,7 +1774,8 @@ impl App {
         } else {
             let fits = |act: &Do| match act {
                 Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
-                Do::Rename | Do::Look => chosen.len() == 1,
+                Do::Rename => some,
+                Do::Look => chosen.len() == 1,
                 Do::OpenWith => some && chosen.iter().all(|s| !s.entry.folder),
                 Do::Compress => some && matches!(self.at, Location::Folder(_)),
                 Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
@@ -1929,6 +1943,9 @@ impl App {
             }
             Do::Cut | Do::Copy => self.take(act == Do::Cut),
             Do::Paste => self.paste(),
+            Do::Rename if self.at != Location::Trash && self.selected.len() > 1 => {
+                self.start_naming();
+            }
             Do::Rename => {
                 let chosen = self.chosen_paths();
                 let (Some(path), true) = (chosen.first(), self.at != Location::Trash) else {
@@ -2777,6 +2794,7 @@ impl App {
             Job::Transfer { from: all, .. } | Job::Trash(all) | Job::Erase(all) => all.is_empty(),
             Job::Extract(all, _) | Job::Compress(all, _) => all.is_empty(),
             Job::Restore(all) | Job::EraseItems(all) => all.is_empty(),
+            Job::Rename(all) => all.is_empty(),
             Job::Undo(_) => false,
         };
         if !nothing {
