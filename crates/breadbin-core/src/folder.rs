@@ -107,6 +107,51 @@ pub fn search(folder: &Path, words: &[String], hidden: bool, found: &mut dyn FnM
     }
 }
 
+/// Folders in a folder whose names start with this, in any case, in order.
+/// Hidden ones only if it starts with a dot. `go_on` says whether anyone still
+/// wants to know.
+pub fn complete(folder: &Path, start: &str, go_on: &dyn Fn() -> bool) -> Vec<String> {
+    let small = start.to_lowercase();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !go_on() {
+            return Vec::new();
+        }
+        // One that is not text could not be written either.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let fits = name.to_lowercase().starts_with(&small)
+            && (start.starts_with('.') || !name.starts_with('.'));
+        let is_folder = || match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+            kind => kind.is_ok_and(|k| k.is_dir()),
+        };
+        if fits && is_folder() {
+            found.push(name);
+        }
+    }
+    found.sort_by(|a, b| compare(a, b));
+    found
+}
+
+/// What all of these start with, in any case, written as in the first.
+pub fn common(names: &[String]) -> &str {
+    let Some((first, rest)) = names.split_first() else {
+        return "";
+    };
+    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+    let mut end = first.len();
+    for name in rest {
+        let differs = first
+            .char_indices()
+            .zip(name.chars().map(Some).chain(std::iter::repeat(None)))
+            .find(|((_, a), b)| !b.is_some_and(|b| same(*a, b)));
+        end = end.min(differs.map_or(first.len(), |((at, _), _)| at));
+    }
+    &first[..end]
+}
+
 /// Compare names as people do: `2` before `10`, and `b` between `A` and `C`.
 pub fn compare(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
@@ -260,5 +305,47 @@ mod tests {
         sort(&mut all, &by);
         let names: Vec<_> = all.iter().map(|e| e.name.to_str().unwrap()).collect();
         assert_eq!(names, ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn folders_are_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in [
+            "Music",
+            "music 10",
+            "music 2",
+            "Mail",
+            ".mine",
+            "\u{e9}t\u{e9}",
+        ] {
+            fs::create_dir(at(name)).unwrap();
+        }
+        fs::write(at("music.txt"), "").unwrap();
+        symlink("Mail", at("mus-link")).unwrap();
+        symlink("music.txt", at("mus-file")).unwrap();
+        let find = |start| complete(dir.path(), start, &|| true);
+        assert_eq!(find("mus"), ["mus-link", "Music", "music 2", "music 10"]);
+        assert_eq!(find("MUSIC "), ["music 2", "music 10"]);
+        assert_eq!(find("."), [".mine"]);
+        assert_eq!(find("\u{c9}"), ["\u{e9}t\u{e9}"]);
+        assert!(!find("").contains(&".mine".to_owned()));
+        assert!(find("x").is_empty() && complete(&at("none"), "", &|| true).is_empty());
+        assert!(complete(dir.path(), "", &|| false).is_empty());
+    }
+
+    #[test]
+    fn names_have_a_common_start() {
+        let start = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).into()).collect();
+            common(&names).to_owned()
+        };
+        assert_eq!(start(&["Documents", "docs"]), "Doc");
+        assert_eq!(start(&["a", "abc"]), "a");
+        assert_eq!(start(&["abc", "a"]), "a");
+        assert_eq!(start(&["\u{e9}t\u{e9}", "\u{c9}tage"]), "\u{e9}t");
+        assert_eq!(start(&["only"]), "only");
+        assert_eq!(start(&["a", "b"]), "");
+        assert_eq!(start(&[]), "");
     }
 }

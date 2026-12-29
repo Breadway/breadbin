@@ -44,6 +44,7 @@ use crate::{
     work::{self, Job, Question, Reply, Running, Said},
 };
 
+mod complete;
 pub mod preview;
 
 thread_local! {
@@ -121,6 +122,9 @@ struct App {
     tab: usize,
     /// Stops a search that is still going on.
     looking: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// What could be written next in the path, and which look for it counts.
+    hints: complete::Hints,
+    completing: std::sync::Arc<std::sync::atomic::AtomicU64>,
     all: Vec<Shown>,
     /// The ones that are not hidden or filtered out, by their place in `all`.
     seen: Vec<usize>,
@@ -360,6 +364,8 @@ pub fn run(
         tabs: Vec::new(),
         tab: 0,
         looking: std::sync::Arc::default(),
+        hints: complete::Hints::default(),
+        completing: std::sync::Arc::default(),
         all: Vec::new(),
         seen: Vec::new(),
         selected: BTreeSet::new(),
@@ -579,6 +585,13 @@ fn connect(window: &Files) {
     act.on_deeper(|text| with(|app| app.search(&text)));
     act.on_tab(|n| with(|app| app.show_tab(n as usize)));
     act.on_close_tab(|n| with(|app| app.close_tab(n as usize)));
+    act.on_path_edited(|text| with(|app| app.complete(&text)));
+    act.on_path_key(|text| {
+        let mut done = false;
+        with(|app| done = app.path_key(&text));
+        done
+    });
+    act.on_take_hint(|n| with(|app| app.take_hint(n as usize)));
     act.on_typed(|text| with(|app| app.typed(&text)));
     act.on_answer(|id, text, all| with(|app| app.answer(&id, &text, all)));
     act.on_cancel(|| with(App::stop_typing));
@@ -1398,7 +1411,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "question": question, "undo": self.done.len() })
+            "job": job, "typing": self.writing(), "question": question, "undo": self.done.len() })
     }
 
     /// Answer a script.
@@ -1984,7 +1997,7 @@ impl App {
                 self.window.set_finding(true);
                 self.window.invoke_take_search();
             }
-            Do::Path if self.at != Location::Trash => self.window.set_writing(true),
+            Do::Path if self.at != Location::Trash => self.start_writing(),
             Do::View => {
                 let grid = self.here().view == View::Grid;
                 self.keep(&["view"], if grid { "list" } else { "grid" });
@@ -2372,23 +2385,6 @@ impl App {
             .set_fixed(self.window.get_fixed() + width - column.width);
         column.width = width;
         columns.set_row_data(at, column);
-    }
-
-    fn typed(&mut self, text: &str) {
-        self.window.set_writing(false);
-        let path = match text.trim().strip_prefix('~') {
-            Some(rest) => self.home.join(rest.trim_start_matches('/')),
-            None => PathBuf::from(text.trim()),
-        };
-        let path = match &self.at {
-            Location::Folder(at) | Location::Found(at, _) => at.join(path),
-            Location::Trash => path,
-        };
-        if path.is_dir() {
-            self.go(Location::Folder(path), true);
-        } else {
-            self.fail("There is no such folder");
-        }
     }
 
     fn stop_typing(&mut self) {
