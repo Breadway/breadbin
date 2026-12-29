@@ -731,6 +731,18 @@ def main():
     os.makedirs(TOP + "/full")
     for n in range(20000):
         open(f"{TOP}/full/picture {n}.jpg", "w").close()
+    def threads():
+        """The CPU time of each thread, by its number and name."""
+        all_threads = {}
+        for number in os.listdir(f"/proc/{app.pid}/task"):
+            try:
+                with open(f"/proc/{app.pid}/task/{number}/stat") as f:
+                    name, rest = f.read().split("(", 1)[1].rsplit(")", 1)
+            except OSError:
+                continue
+            all_threads[f"{number} {name}"] = sum(int(n) for n in rest.split()[11:13])
+        return all_threads
+
     ticks = lambda: sum(int(n) for n in open(f"/proc/{app.pid}/stat").read().rsplit(")", 1)[1].split()[11:13])
     pause(1)
     before = ticks()
@@ -748,9 +760,11 @@ def main():
     pause()
     shot("full")
     pause(1)
-    before = ticks()
+    before, by_thread = ticks(), threads()
     time.sleep(4)
-    check("no CPU while idle", ticks() - before <= 1, ticks() - before)
+    used = ticks() - before
+    busy = {k: n - by_thread.get(k, 0) for k, n in threads().items() if n > by_thread.get(k, 0)}
+    check("no CPU while idle", used <= 1, busy if used > 1 else used)
     pss = next(l for l in open(f"/proc/{app.pid}/smaps_rollup") if l.startswith("Pss:"))
     print(f"      memory {int(pss.split()[1]) / 1024:.0f} MB")
     smoke.do("close")
