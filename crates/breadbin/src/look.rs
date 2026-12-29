@@ -10,7 +10,9 @@ use std::{
 use serde_json::Value;
 use slint::{Color, ComponentHandle, SharedString};
 
-use crate::{Files, Theme};
+use breadbin_core::config;
+
+use crate::{Files, Motion, Theme};
 
 fn colour(value: &Value) -> Option<Color> {
     let text = value.as_str()?;
@@ -25,6 +27,16 @@ fn colour(value: &Value) -> Option<Color> {
 
 fn is_light(c: Color) -> bool {
     0.3 * f32::from(c.red()) + 0.59 * f32::from(c.green()) + 0.11 * f32::from(c.blue()) > 115.0
+}
+
+/// How long things take to move, next to the usual time.
+pub fn pace(motion: config::Motion) -> f32 {
+    match motion {
+        config::Motion::Usual | config::Motion::Bouncy => 1.0,
+        config::Motion::Calm => 1.6,
+        config::Motion::Quick => 0.6,
+        config::Motion::None => 0.0,
+    }
 }
 
 /// Use what Knead says about itself.
@@ -53,6 +65,13 @@ pub fn from_knead(window: &Files, all: &Value) {
         "border_none" set_border_none, "border_thin" set_border_thin,
         "size_button" set_size_button, "icon_line" set_icon_line,
     }
+    let still = all["spring"]["instant"] == true;
+    let motion = serde_json::from_value(all["motion"].clone());
+    let motion = motion.unwrap_or(config::Motion::Usual);
+    let motion = if still { config::Motion::None } else { motion };
+    let moves = window.global::<Motion>();
+    moves.set_shell(pace(motion));
+    moves.set_shell_bounces(motion == config::Motion::Bouncy);
     if let Some(font) = all["font"].as_str() {
         theme.set_font(font.into());
     }

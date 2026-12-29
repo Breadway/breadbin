@@ -12,6 +12,15 @@ of videos and PDFs need `ffmpeg` and `pdftoppm`.
 Nautilus and Dolphin cannot be themed to match BOS, and cannot be controlled the
 way a program of our own can.
 
+## Every animation
+
+```sh
+breadbin --preview            # or with calm, quick or bouncy after it
+```
+
+This shows them one after another, on made-up files in a folder that is removed
+afterwards. Space pauses, the right arrow goes on, and Escape closes.
+
 ## Design
 
 This is a proposal, and can still change.
@@ -46,6 +55,7 @@ The file is `~/.config/breadbin/config.toml`. All of it is optional:
 view = "list"        # or "grid"
 click = "double"     # or "single"
 drop = "ask"         # or "move" or "copy", for files dragged to a folder here
+motion = "usual"     # calm, quick, bouncy or none; as in Knead if left out
 columns = ["name", "size", "modified"]   # also kind, created, owner, permissions
 
 [toolbar]

@@ -1,4 +1,5 @@
 import { Icons } from "icons.slint";
+import { Curve, Motion } from "motion.slint";
 import { Theme } from "theme.slint";
 
 export component Glyph inherits Rectangle {
@@ -8,13 +9,18 @@ export component Glyph inherits Rectangle {
     in property <length> size: 16px;
     width: size;
     height: size;
-    if picture.width > 0: Image {
+    // A picture that is made later takes the place of the drawing softly.
+    property <float> seen: picture.width > 0 ? 1 : 0;
+    animate seen { duration: Motion.move; easing: ease-out; }
+    if root.seen > 0: Image {
+        opacity: root.seen;
         source: root.picture;
         width: 100%;
         height: 100%;
         image-fit: contain;
     }
-    if name != "" && picture.width == 0: Path {
+    if name != "" && root.seen < 1: Path {
+        opacity: 1 - root.seen;
         width: 100%;
         height: 100%;
         viewbox-width: 24;
@@ -42,6 +48,8 @@ export component Button inherits Rectangle {
     in property <bool> primary;
     in property <bool> alarm;
     in property <bool> enabled: true;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
     callback clicked;
     property <color> ink: primary ? Theme.on : alarm ? Theme.on-red : Theme.fg;
     height: Theme.size-button;
@@ -49,8 +57,12 @@ export component Button inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: Theme.radius-control;
     background: alarm ? Theme.red : primary ? Theme.accent
-        : press.has-hover && enabled ? Theme.raise2 : text != "" ? Theme.raise : transparent;
+        : press.has-hover && enabled ? Theme.raise2 : text != "" ? Theme.raise : Theme.clear;
     opacity: enabled ? 1 : 0.4;
+    animate background { duration: Motion.fade; easing: ease-out; }
+    animate opacity { duration: Motion.fade; }
+    transform-scale: press.pressed ? 0.93 : 1;
+    animate transform-scale { duration: Motion.fade; easing: Curve.usual; }
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
@@ -61,12 +73,17 @@ export component Button inherits Rectangle {
         alignment: center;
         if root.icon != "": VerticalLayout {
             alignment: center;
-            Glyph { name: root.icon; tint: root.ink; }
+            Glyph {
+                name: root.icon;
+                tint: root.ink;
+                transform-scale: press.pressed ? 0.8 : press.has-hover && root.enabled ? 1.18 : 1;
+                animate transform-scale { duration: Motion.move; easing: Curve.usual; }
+            }
         }
         if root.text != "": Words { text: root.text; color: root.ink; }
     }
     press := TouchArea {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.still;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -75,6 +92,7 @@ export component Button inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
+    in property <bool> still;
     callback edited(string);
     callback accepted(string);
     callback cancelled;
@@ -84,10 +102,12 @@ export component Field inherits Rectangle {
     height: Theme.size-button;
     border-radius: Theme.radius-control;
     background: Theme.raise;
-    border-width: input.has-focus ? Theme.border-thin : Theme.border-none;
-    border-color: Theme.accent;
+    border-width: Theme.border-thin;
+    border-color: input.has-focus ? Theme.accent : Theme.clear;
+    animate border-color { duration: Motion.move; }
     clip: true;
     input := TextInput {
+        enabled: !root.still;
         x: Theme.space-wider;
         width: parent.width - 2 * Theme.space-wider;
         color: Theme.fg;

@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{Receiver, channel},
     },
     thread,
@@ -152,9 +153,19 @@ fn breadd() -> PathBuf {
         .unwrap_or_else(usual)
 }
 
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// From now on, tell nobody what happens.
+pub fn be_quiet() {
+    QUIET.store(true, Relaxed);
+}
+
 /// Say what happened, to whoever listens here and to breadd. Never waits, and
 /// nothing is lost if breadd is not there.
 pub fn tell(event: &str, data: Value) {
+    if QUIET.load(Relaxed) {
+        return;
+    }
     let event = format!("bread.bin.{event}");
     thread::spawn(move || {
         let line = json!({ "event": event, "data": data }).to_string();

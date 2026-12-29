@@ -2,6 +2,8 @@
 // shell file holds a fixed colour, size, corner, gap, border or opacity.
 export global Theme {
     // Colours
+    // Nothing, in a colour that does not darken on the way to another.
+    out property <color> clear: raise.with-alpha(0);
     in-out property <color> bg: #0b1013;
     in-out property <color> fg: #e8f1ef;
     in-out property <color> accent: #6ee1c8;

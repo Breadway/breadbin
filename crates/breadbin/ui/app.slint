@@ -1,8 +1,9 @@
 import { ListView } from "std-widgets.slint";
 import { Button, Field, Glyph, Words } from "parts.slint";
+import { Curve, Motion } from "motion.slint";
 import { Theme } from "theme.slint";
 
-export { Theme }
+export { Motion, Theme }
 
 export struct Column {
     id: string,
@@ -18,9 +19,16 @@ export struct Row {
     icon: string,
     cells: [string],
     selected: bool,
-    current: bool,
     faint: bool,
     picture: image,
+    // Where it was before the last change, or -1 if it is new.
+    was: int,
+}
+
+// One that is not there any more, and where it was.
+export struct Gone {
+    row: Row,
+    index: int,
 }
 
 export struct Place {
@@ -73,6 +81,8 @@ export global Act {
     // For another program: this name, or what is selected.
     callback accept;
     callback named(string);
+    // While every animation is shown: pause, next, again or quit.
+    callback preview(string);
 }
 
 component Spot inherits TouchArea {
@@ -137,10 +147,20 @@ component Line inherits Rectangle {
     in property <length> fixed;
     in property <bool> single;
     border-radius: Theme.radius-tile;
-    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : transparent;
-    border-width: file.current ? Theme.border-thin : Theme.border-none;
-    border-color: Theme.line-hover;
-    opacity: file.faint ? 0.55 : 1;
+    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : Theme.clear;
+    animate background { duration: Motion.fade; easing: ease-out; }
+    // Lit for a moment, when it is new.
+    in property <float> glow;
+    if root.glow > 0: Rectangle {
+        border-radius: root.border-radius;
+        background: Theme.accent;
+        opacity: root.glow * 0.35;
+    }
+    // How far it has come in.
+    in property <float> come: 1;
+    property <float> strength: file.faint ? 0.55 : 1;
+    animate strength { duration: Motion.fade; }
+    opacity: root.strength * clamp(root.come, 0, 1);
     init => { Act.need(root.index); }
     changed file => { Act.need(root.index); }
     accessible-role: list-item;
@@ -150,6 +170,9 @@ component Line inherits Rectangle {
     accessible-action-default => { Act.open(root.index); }
     spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
     HorizontalLayout {
+        x: spot.has-hover ? 5px : 0px;
+        animate x { duration: Motion.move; easing: Curve.usual; }
+        width: root.width;
         padding-left: Theme.space-large;
         for column[i] in root.columns: HorizontalLayout {
             width: column.width > 0 ? column.width : max(80px, root.width - Theme.space-large - root.fixed);
@@ -157,7 +180,13 @@ component Line inherits Rectangle {
             spacing: Theme.space-large;
             if column.id == "name": VerticalLayout {
                 alignment: center;
-                Glyph { name: root.file.icon; picture: root.file.picture; tint: root.file.icon == "folder" ? Theme.accent : Theme.mute; }
+                Glyph {
+                    name: root.file.icon;
+                    picture: root.file.picture;
+                    tint: root.file.icon == "folder" ? Theme.accent : Theme.mute;
+                    transform-scale: spot.pressed ? 0.85 : spot.has-hover ? 1.2 : 1;
+                    animate transform-scale { duration: Motion.move; easing: Curve.usual; }
+                }
             }
             Words {
                 text: root.file.cells[i];
@@ -174,11 +203,22 @@ component Tile inherits Rectangle {
     in property <int> index;
     in property <length> icon;
     in property <bool> single;
+    transform-scale: 0.8 + 0.2 * root.come;
     border-radius: Theme.radius-card;
-    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : transparent;
-    border-width: file.current ? Theme.border-thin : Theme.border-none;
-    border-color: Theme.line-hover;
-    opacity: file.faint ? 0.55 : 1;
+    background: file.selected ? Theme.raise2 : spot.has-hover ? Theme.raise : Theme.clear;
+    animate background { duration: Motion.fade; easing: ease-out; }
+    // Lit for a moment, when it is new.
+    in property <float> glow;
+    if root.glow > 0: Rectangle {
+        border-radius: root.border-radius;
+        background: Theme.accent;
+        opacity: root.glow * 0.35;
+    }
+    // How far it has come in.
+    in property <float> come: 1;
+    property <float> strength: file.faint ? 0.55 : 1;
+    animate strength { duration: Motion.fade; }
+    opacity: root.strength * clamp(root.come, 0, 1);
     init => { Act.need(root.index); }
     changed file => { Act.need(root.index); }
     accessible-role: list-item;
@@ -193,6 +233,8 @@ component Tile inherits Rectangle {
         name: root.file.icon;
         picture: root.file.picture;
         size: root.icon;
+        transform-scale: spot.pressed ? 0.9 : spot.has-hover ? 1.12 : 1;
+        animate transform-scale { duration: Motion.move; easing: Curve.usual; }
         tint: root.file.icon == "folder" ? Theme.accent : Theme.mute;
     }
     Words {
@@ -213,6 +255,7 @@ component Toolbar inherits HorizontalLayout {
     in property <bool> writing;
     in property <bool> finding;
     in property <string> found;
+    in property <length> enter-x;
     callback done;
     // What was typed the last time is not wanted again.
     public function find-focus() { finder.text = ""; finder.take-focus(); }
@@ -231,21 +274,43 @@ component Toolbar inherits HorizontalLayout {
             border-radius: Theme.radius-control;
             background: Theme.raise;
             Words {
-                x: Theme.space-wider;
+                x: Theme.space-wider + (1 - self.seen) * root.enter-x / 2;
                 width: parent.width - 2 * Theme.space-wider;
                 text: root.path;
                 overflow: elide;
+                property <bool> changing;
+                property <float> seen: changing ? 0 : 1;
+                animate seen { duration: changing ? 0ms : Motion.move; easing: ease-out; }
+                changed text => {
+                    self.changing = true;
+                    // Read in between, or it would not move at all.
+                    if (self.seen < 2) { self.changing = false; }
+                }
+                opacity: self.seen;
             }
             TouchArea { mouse-cursor: text; clicked => { Act.run("path"); } }
         }
         if root.writing: Field {
+            property <bool> held;
+            property <float> come: held ? 0 : 1;
+            animate come { duration: held ? 0ms : Motion.move; easing: Curve.usual; }
+            opacity: clamp(self.come, 0, 1);
+            transform-scale: 0.94 + 0.06 * self.come;
             text: root.path;
-            init => { self.take-focus(); self.select(10000); }
+            init => {
+                self.held = true;
+                // Read in between, or it would not move at all.
+                if (self.come < 2) { self.held = false; }
+                self.take-focus();
+                self.select(10000);
+            }
             accepted(text) => { Act.typed(text); root.done(); }
             cancelled => { Act.cancel(); root.done(); }
         }
         finder := Field {
             visible: root.finding;
+            opacity: root.finding ? 1 : 0;
+            animate opacity { duration: Motion.fade; }
             placeholder: "Search here, or press Enter to look in the folders below too";
             text: root.found;
             edited(text) => { Act.find(text); }
@@ -263,15 +328,33 @@ component Toolbar inherits HorizontalLayout {
 
 component Sidebar inherits Rectangle {
     in property <[Place]> places;
+    // The one that is shown, or -1.
+    in property <int> here;
+    in property <float> up;
     background: Theme.raise;
+    Rectangle {
+        x: Theme.space-base;
+        y: Theme.space-base + max(0, root.here) * (Theme.size-button + Theme.space-adjacent);
+        animate y { duration: Motion.move; easing: Curve.usual; }
+        width: parent.width - 2 * Theme.space-base;
+        height: Theme.size-button;
+        border-radius: Theme.radius-control;
+        background: Theme.raise2;
+        opacity: root.here >= 0 ? 1 : 0;
+        animate opacity { duration: Motion.fade; }
+    }
     VerticalLayout {
         padding: Theme.space-base;
         spacing: Theme.space-adjacent;
         alignment: start;
-        for place in root.places: Rectangle {
+        for place[i] in root.places: Rectangle {
+            property <float> come: root.up >= 1 ? 1 : clamp(root.up * 2 - i / 10, 0, 1);
+            opacity: self.come;
+            transform-scale: 0.85 + 0.15 * self.come;
             height: Theme.size-button;
             border-radius: Theme.radius-control;
-            background: place.here || press.has-hover ? Theme.raise2 : transparent;
+            background: !place.here && press.has-hover ? Theme.raise2 : Theme.clear;
+            animate background { duration: Motion.fade; easing: ease-out; }
             accessible-role: button;
             accessible-label: place.title;
             accessible-action-default => { Act.go(place.path); }
@@ -281,7 +364,12 @@ component Sidebar inherits Rectangle {
                 spacing: Theme.space-large;
                 VerticalLayout {
                     alignment: center;
-                    Glyph { name: place.icon; tint: place.here ? Theme.accent : Theme.fg; }
+                    Glyph {
+                        name: place.icon;
+                        tint: place.here ? Theme.accent : Theme.fg;
+                        transform-scale: press.pressed ? 0.8 : press.has-hover ? 1.2 : 1;
+                        animate transform-scale { duration: Motion.move; easing: Curve.usual; }
+                    }
                 }
                 Words { text: place.title; overflow: elide; horizontal-stretch: 1; }
             }
@@ -309,13 +397,31 @@ component Question inherits Rectangle {
     in property <int> stem;
     in property <bool> many;
     in property <[Choice]> choices;
-    property <bool> all;
+    in-out property <bool> all;
+    in-out property <string> written;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
     background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
     // Nothing below can be reached meanwhile.
-    TouchArea { }
+    TouchArea { enabled: !root.still; }
     Rectangle {
+        property <bool> held;
+        property <float> shake: held ? 1 : 0;
+        animate shake { duration: held ? 0ms : Motion.shake; easing: linear; }
+        init => {
+            if (!root.still && (root.choices[0].alarm || root.choices[1].alarm)) {
+                self.held = true;
+                // Read in between, or it would not move at all.
+                if (self.shake < 2) { self.held = false; }
+            }
+        }
+        x: (parent.width - self.width) / 2 + sin(self.shake * 1080deg) * self.shake * 10px;
         width: min(460px, parent.width - 40px);
         height: inside.preferred-height;
+        y: (parent.height - self.height) / 2 + (1 - root.shown) * 40px;
+        transform-scale: 0.86 + 0.14 * root.shown;
         border-radius: Theme.radius-panel;
         background: Theme.bg;
         border-width: Theme.border-thin;
@@ -329,7 +435,8 @@ component Question inherits Rectangle {
             if root.text != "": Words { text: root.text; color: Theme.mute; wrap: word-wrap; }
             if root.field: entry := Field {
                 text: root.name;
-                init => { self.take-focus(); self.select(root.stem); }
+                still: root.still;
+                init => { if (!root.still) { self.take-focus(); self.select(root.stem); } }
                 edited(text) => { root.written = text; }
                 accepted(text) => { Act.answer(root.choices[0].id, text, root.all); }
                 cancelled => { Act.answer("", "", false); }
@@ -340,6 +447,7 @@ component Question inherits Rectangle {
                 Button {
                     icon: root.all ? "check" : "box";
                     text: "Do this for all";
+                    still: root.still;
                     clicked => { root.all = !root.all; }
                 }
             }
@@ -348,6 +456,7 @@ component Question inherits Rectangle {
                 alignment: end;
                 for choice in root.choices: Button {
                     text: choice.text;
+                    still: root.still;
                     primary: choice.primary;
                     alarm: choice.alarm;
                     clicked => { Act.answer(choice.id, root.written, root.all); }
@@ -355,7 +464,65 @@ component Question inherits Rectangle {
             }
         }
     }
-    property <string> written: root.name;
+}
+
+component Menu inherits Rectangle {
+    in property <[Choice]> choices;
+    in property <length> at-x;
+    in property <length> at-y;
+    in property <float> shown;
+    in property <bool> still;
+    callback left;
+    opacity: clamp(root.shown, 0, 1);
+    TouchArea {
+        enabled: !root.still;
+        pointer-event(event) => { if (event.kind == PointerEventKind.down) { root.left(); } }
+    }
+    Rectangle {
+        x: clamp(root.at-x, 4px, max(4px, root.width - self.width - 4px));
+        y: clamp(root.at-y, 4px, max(4px, root.height - self.height - 4px)) - (1 - root.shown) * 10px;
+        width: 230px;
+        height: entries.preferred-height;
+        transform-scale: 0.82 + 0.18 * root.shown;
+        border-radius: Theme.radius-card;
+        background: Theme.raise;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: Theme.shade;
+        entries := VerticalLayout {
+            padding: Theme.space-snug;
+            for choice[i] in root.choices: Rectangle {
+                property <float> come: root.shown >= 1 ? 1 : clamp(root.shown * 2 - min(i, 12) / 12, 0, 1);
+                opacity: self.come;
+                height: 32px;
+                border-radius: Theme.radius-tile;
+                background: press.has-hover ? Theme.raise2 : Theme.clear;
+                animate background { duration: Motion.fade; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: choice.text;
+                accessible-action-default => { if (!root.still) { Act.choose(choice.id); } }
+                HorizontalLayout {
+                    x: (1 - parent.come) * -16px + (press.has-hover ? 4px : 0px);
+                    width: parent.width;
+                    padding-left: Theme.space-large;
+                    padding-right: Theme.space-large;
+                    spacing: Theme.space-large;
+                    VerticalLayout {
+                        alignment: center;
+                        Glyph {
+                            name: choice.icon;
+                            tint: choice.alarm ? Theme.red : Theme.mute;
+                            transform-scale: press.pressed ? 0.8 : press.has-hover ? 1.2 : 1;
+                            animate transform-scale { duration: Motion.move; easing: Curve.usual; }
+                        }
+                    }
+                    Words { text: choice.text; color: choice.alarm ? Theme.red : Theme.fg; overflow: elide; horizontal-stretch: 1; }
+                }
+                press := TouchArea { enabled: !root.still; mouse-cursor: pointer; clicked => { Act.choose(choice.id); } }
+            }
+        }
+    }
 }
 
 export component Files inherits Window {
@@ -365,6 +532,7 @@ export component Files inherits Window {
     in property <length> fixed;
     in property <[Row]> rows;
     in property <[Place]> places;
+    in property <int> here: -1;
     in property <[Choice]> left;
     in property <[Choice]> right;
     in property <string> toolbar: "top";
@@ -373,6 +541,65 @@ export component Files inherits Window {
     in property <[string]> tabs;
     in property <int> tab;
     in property <bool> grid;
+    // Until the window has been drawn once, or for a moment at most.
+    in-out property <bool> waiting: true;
+    out property <float> up: waiting ? 0 : 1;
+    animate up { duration: Motion.enter * 1.4; easing: ease-out; }
+    Timer { interval: 150ms; running: root.waiting; triggered => { root.waiting = false; } }
+
+    // The one with the keys, or -1.
+    in property <int> current: -1;
+    out property <float> ring: current >= 0 ? 1 : 0;
+    animate ring { duration: Motion.fade; }
+    // Counted in rows and not in pixels, so that it does not lag when scrolling.
+    property <float> ring-row: grid ? floor(max(0, current) / across) : max(0, current);
+    property <float> ring-column: grid ? mod(max(0, current), across) : 0;
+    animate ring-row, ring-column { duration: ring > 0 ? Motion.move : 0ms; easing: Curve.usual; }
+
+    // The files of the folder that was left, as they go.
+    in property <[Gone]> before;
+    in property <bool> leaving;
+    out property <float> stays: leaving ? 1 : 0;
+    animate stays { duration: leaving ? 0ms : Motion.move; easing: ease-out; }
+    property <bool> before-grid;
+    property <length> before-y;
+    public function remember() { before-grid = grid; before-y = grid ? tiles.content-y : lines.content-y; }
+
+    // Files that are new stay lit for longer than they move.
+    in property <bool> glows;
+    out property <float> glow: sliding && glows ? 1 : 0;
+    animate glow { duration: sliding ? 0ms : Motion.glow; easing: ease-in; }
+
+    // Set and unset at once when other files are shown, so that they come in.
+    in property <bool> entering;
+    out property <float> entered: entering || waiting ? 0 : 1;
+    animate entered { duration: entering || waiting ? 0ms : Motion.enter; easing: ease-out; }
+    // Where they come from: deeper folders from the right, others from the left.
+    in property <length> enter-x;
+    in property <length> enter-y;
+    // The first ones are there before the last ones start.
+    pure function come(place: float) -> float {
+        return entered >= 1 ? 1 : clamp(entered * 2 - clamp(place, 0, 20) / 20, 0, 1);
+    }
+    // The same for files that change places.
+    in property <bool> sliding;
+    in property <[Gone]> gone;
+    out property <float> settled: sliding ? 0 : 1;
+    animate settled { duration: sliding ? 0ms : Motion.slide; easing: Curve.usual; }
+    // The first one in view, and how many are.
+    out property <int> first: grid ? floor(-tiles.content-y / tile-height) * across : floor(-lines.content-y / row-height);
+    out property <int> seen: (page + 2) * (grid ? across : 1);
+    // How far one still is from its place, which is never more than a window.
+    pure function off(by: length) -> length {
+        return clamp(by, -main.height, main.height) * (1 - settled);
+    }
+    pure function cross(index: int) -> length {
+        return mod(index, across) * (tiles.width / across);
+    }
+    out property <float> menu-shown: menu-open ? 1 : 0;
+    animate menu-shown { duration: menu-open ? Motion.move : Motion.fade; easing: Curve.usual; }
+    out property <float> ask-shown: asking ? 1 : 0;
+    animate ask-shown { duration: Motion.move; easing: Curve.usual; }
     in property <bool> single;
     in property <length> icon-size: 64px;
     in property <length> row-height: 34px;
@@ -384,6 +611,14 @@ export component Files inherits Window {
     in-out property <bool> writing;
     in-out property <bool> finding;
     in property <string> found;
+
+    // What is being shown, if this window shows every animation.
+    in property <string> preview;
+    in property <string> preview-count;
+    in property <bool> preview-paused;
+    in property <bool> preview-over;
+    // Keeps the mouse away from everything but that.
+    in property <bool> guarded;
 
     in property <[Choice]> menu;
     in-out property <bool> menu-open;
@@ -407,6 +642,8 @@ export component Files inherits Window {
     in property <int> ask-stem;
     in property <bool> ask-many;
     in property <[Choice]> ask-choices;
+    in-out property <string> ask-written;
+    in-out property <bool> ask-all;
 
     out property <int> across: max(1, floor(main.width / tile-width));
     out property <int> page: max(1, floor(main.height / (grid ? tile-height : row-height)));
@@ -414,12 +651,15 @@ export component Files inherits Window {
     property <length> tile-height: icon-size + 3 * Theme.space-large + 20px;
 
     // Scroll as little as needed to have this one in view.
+    property <bool> gliding;
     public function reveal(index: int) {
+        gliding = true;
         if (grid) {
             tiles.content-y = fitted(floor(index / across) * tile-height, tile-height, tiles.content-y, tiles.visible-height);
         } else {
             lines.content-y = fitted(index * row-height, row-height, lines.content-y, lines.visible-height);
         }
+        gliding = false;
     }
     pure function fitted(top: length, tall: length, now: length, room: length) -> length {
         return top + now < 0px ? -top : top + tall + now > room ? room - top - tall : now;
@@ -448,54 +688,71 @@ export component Files inherits Window {
             high := Toolbar {
                 visible: root.toolbar == "top" || (root.toolbar == "hidden" && (root.writing || root.finding));
                 height: self.visible ? 50px : 0px;
-                left: root.left; right: root.right; path: root.path;
+                left: root.left; right: root.right; path: root.path; enter-x: root.enter-x;
                 writing: root.writing && root.toolbar != "bottom"; finding: root.finding; found: root.found;
                 done => { keys.focus(); }
             }
             HorizontalLayout {
                 vertical-stretch: 1;
-                if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; }
+                if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    if root.tabs.length > 1: HorizontalLayout {
-                        height: 36px;
-                        padding-left: Theme.space-base;
-                        padding-right: Theme.space-base;
-                        padding-bottom: Theme.space-tight;
-                        spacing: Theme.space-tight;
-                        for title[i] in root.tabs: Rectangle {
-                            max-width: 220px;
-                            horizontal-stretch: 1;
-                            border-radius: Theme.radius-control;
-                            background: i == root.tab ? Theme.raise2 : over.has-hover ? Theme.raise : transparent;
-                            accessible-role: AccessibleRole.tab;
-                            accessible-label: title;
-                            accessible-item-selected: i == root.tab;
-                            accessible-action-default => { Act.tab(i); }
-                            over := TouchArea {
-                                mouse-cursor: pointer;
-                                pointer-event(event) => {
-                                    if (event.kind == PointerEventKind.down) {
-                                        if (event.button == PointerEventButton.middle) { Act.close-tab(i); } else { Act.tab(i); }
+                    Rectangle {
+                        height: root.tabs.length > 1 ? 36px : 0px;
+                        animate height { duration: Motion.move; easing: ease-out; }
+                        clip: true;
+                        strip := Rectangle {
+                            y: 0;
+                            height: 36px;
+                            property <float> many: max(1, root.tabs.length);
+                            animate many { duration: Motion.move; easing: ease-out; }
+                            property <length> each: min(220px + Theme.space-tight, (self.width - 2 * Theme.space-base) / self.many);
+                            property <float> at: root.tab;
+                            animate at { duration: Motion.move; easing: Curve.usual; }
+                            Rectangle {
+                                x: Theme.space-base + strip.at * strip.each;
+                                y: 0;
+                                width: strip.each - Theme.space-tight;
+                                height: parent.height - Theme.space-tight;
+                                border-radius: Theme.radius-control;
+                                background: Theme.raise2;
+                            }
+                            for title[i] in root.tabs.length > 1 ? root.tabs : []: Rectangle {
+                                x: Theme.space-base + i * strip.each;
+                                y: 0;
+                                width: strip.each - Theme.space-tight;
+                                height: parent.height - Theme.space-tight;
+                                border-radius: Theme.radius-control;
+                                background: i != root.tab && over.has-hover ? Theme.raise : Theme.clear;
+                                animate background { duration: Motion.fade; easing: ease-out; }
+                                accessible-role: AccessibleRole.tab;
+                                accessible-label: title;
+                                accessible-item-selected: i == root.tab;
+                                accessible-action-default => { Act.tab(i); }
+                                over := TouchArea {
+                                    mouse-cursor: pointer;
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down) {
+                                            if (event.button == PointerEventButton.middle) { Act.close-tab(i); } else { Act.tab(i); }
+                                        }
                                     }
                                 }
-                            }
-                            Words {
-                                x: Theme.space-large;
-                                width: parent.width - 40px;
-                                text: title;
-                                overflow: elide;
-                                color: i == root.tab ? Theme.fg : Theme.mute;
-                            }
-                            TouchArea {
-                                x: parent.width - 30px;
-                                width: 30px;
-                                mouse-cursor: pointer;
-                                clicked => { Act.close-tab(i); }
-                                Glyph { name: "x"; size: 12px; tint: Theme.mute; }
+                                Words {
+                                    x: Theme.space-large;
+                                    width: parent.width - 40px;
+                                    text: title;
+                                    overflow: elide;
+                                    color: i == root.tab ? Theme.fg : Theme.mute;
+                                }
+                                TouchArea {
+                                    x: parent.width - 30px;
+                                    width: 30px;
+                                    mouse-cursor: pointer;
+                                    clicked => { Act.close-tab(i); }
+                                    Glyph { name: "x"; size: 12px; tint: Theme.mute; }
+                                }
                             }
                         }
-                        Rectangle { horizontal-stretch: 0; }
                     }
                     if !root.grid: Rectangle {
                         height: 30px;
@@ -547,6 +804,40 @@ export component Files inherits Window {
                     }
                     main := Rectangle {
                         vertical-stretch: 1;
+                        clip: true;
+                        // Below what takes the mouse, since they are gone.
+                        for old in root.stays > 0 && !root.before-grid ? root.before : []: Line {
+                            x: Theme.space-base - (1 - root.stays) * root.enter-x * 2;
+                            y: old.index * root.row-height + root.before-y - (1 - root.stays) * root.enter-y;
+                            width: lines.width;
+                            height: root.row-height;
+                            come: root.stays;
+                            file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
+                        }
+                        for old in root.stays > 0 && root.before-grid ? root.before : []: Tile {
+                            x: root.cross(old.index) + 3px - (1 - root.stays) * root.enter-x * 2;
+                            y: floor(old.index / root.across) * root.tile-height + root.before-y + 3px - (1 - root.stays) * root.enter-y;
+                            width: tiles.width / root.across - 6px;
+                            height: root.tile-height - 6px;
+                            come: root.stays;
+                            file: old.row; index: -1; icon: root.icon-size;
+                        }
+                        for old in root.settled < 1 && !root.grid ? root.gone : []: Line {
+                            x: Theme.space-base;
+                            y: old.index * root.row-height + lines.content-y;
+                            width: lines.width;
+                            height: root.row-height;
+                            come: 1 - root.settled;
+                            file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
+                        }
+                        for old in root.settled < 1 && root.grid ? root.gone : []: Tile {
+                            x: root.cross(old.index) + 3px;
+                            y: floor(old.index / root.across) * root.tile-height + tiles.content-y + 3px;
+                            width: tiles.width / root.across - 6px;
+                            height: root.tile-height - 6px;
+                            come: 1 - root.settled;
+                            file: old.row; index: -1; icon: root.icon-size;
+                        }
                         TouchArea {
                             pointer-event(event) => {
                                 if (event.kind == PointerEventKind.down) {
@@ -560,21 +851,40 @@ export component Files inherits Window {
                         }
                         lines := ListView {
                             visible: !root.grid;
+                            animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
                             x: Theme.space-base;
+                            y: (1 - root.entered) * root.enter-y;
                             width: parent.width - 2 * Theme.space-base;
-                            for row[i] in root.grid ? [] : root.rows: Line {
+                            // The list itself says where the outer one goes.
+                            for row[i] in root.grid ? [] : root.rows: Rectangle {
                                 height: root.row-height;
                                 width: lines.width;
-                                file: row; index: i; columns: root.columns; fixed: root.fixed; single: root.single;
+                                property <float> entry: root.entered >= 1 ? 1 : root.come(i + lines.content-y / root.row-height);
+                                Line {
+                                    x: (1 - parent.entry) * root.enter-x;
+                                    y: root.settled == 1 || row.was < 0 ? 0px : root.off((row.was - i) * root.row-height);
+                                    width: 100%;
+                                    height: 100%;
+                                    come: row.was < 0 ? min(parent.entry, root.settled) : parent.entry;
+                                    glow: row.was < 0 ? root.glow : 0;
+                                    file: row; index: i; columns: root.columns; fixed: root.fixed; single: root.single;
+                                }
                             }
                         }
                         tiles := ListView {
                             visible: root.grid;
+                            animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
+                            y: (1 - root.entered) * root.enter-y;
                             for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
                                 height: root.tile-height;
                                 for column in min(root.across, root.rows.length - line * root.across): Tile {
-                                    x: column * (tiles.width / root.across) + 3px;
-                                    y: 3px;
+                                    property <float> entry: root.entered >= 1 ? 1 : root.come((line + tiles.content-y / root.tile-height) * 3 + column);
+                                    property <bool> moves: root.settled != 1 && self.file.was >= 0;
+                                    come: self.file.was < 0 ? min(self.entry, root.settled) : self.entry;
+                                    glow: self.file.was < 0 ? root.glow : 0;
+                                    x: column * (tiles.width / root.across) + 3px + (1 - self.entry) * root.enter-x
+                                        + (self.moves ? (root.cross(self.file.was) - root.cross(column)) * (1 - root.settled) : 0px);
+                                    y: 3px + (self.moves ? root.off((floor(self.file.was / root.across) - line) * root.tile-height) : 0px);
                                     width: tiles.width / root.across - 6px;
                                     height: root.tile-height - 6px;
                                     index: line * root.across + column;
@@ -584,8 +894,22 @@ export component Files inherits Window {
                                 }
                             }
                         }
+                        // Goes from file to file, above them but out of the way of the mouse.
+                        if root.ring > 0: Rectangle {
+                            x: root.grid ? root.ring-column * (tiles.width / root.across) + 3px : Theme.space-base;
+                            y: root.grid ? root.ring-row * root.tile-height + tiles.content-y + 3px : root.ring-row * root.row-height + lines.content-y;
+                            width: root.grid ? tiles.width / root.across - 6px : lines.width;
+                            height: root.grid ? root.tile-height - 6px : root.row-height;
+                            border-radius: root.grid ? Theme.radius-card : Theme.radius-tile;
+                            border-width: Theme.border-thin;
+                            border-color: Theme.line-hover;
+                            opacity: root.ring;
+                        }
                         if root.rows.length == 0: Words {
+                            y: (1 - root.entered) * 24px;
+                            transform-scale: 0.9 + 0.1 * root.entered;
                             text: root.empty;
+                            opacity: root.entered;
                             color: Theme.mute;
                             width: 100%;
                             height: 100%;
@@ -594,7 +918,7 @@ export component Files inherits Window {
                         }
                     }
                 }
-                if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; }
+                if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }
             }
             if root.picking: HorizontalLayout {
                 height: 50px;
@@ -618,29 +942,59 @@ export component Files inherits Window {
                 Button { text: "Cancel"; clicked => { Act.run("dismiss"); } }
                 Button { text: root.accept-text; primary: true; enabled: root.ready; clicked => { Act.accept(); } }
             }
-            if root.job != "": HorizontalLayout {
-                height: 46px;
-                padding: Theme.space-snug;
-                padding-left: Theme.space-wide;
-                spacing: Theme.space-wide;
-                Words { text: root.job; overflow: elide; horizontal-stretch: 1; }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 180px;
-                        height: 6px;
-                        border-radius: Theme.radius-bar;
-                        background: Theme.raise2;
-                        Rectangle { x: 0; width: parent.width * clamp(root.part, 0, 1); border-radius: Theme.radius-bar; background: Theme.accent; }
+            Rectangle {
+                height: root.job != "" ? 46px : 0px;
+                animate height { duration: Motion.move; easing: ease-out; }
+                visible: self.height > 0px;
+                clip: true;
+                HorizontalLayout {
+                    y: 0;
+                    height: 46px;
+                    padding: Theme.space-snug;
+                    padding-left: Theme.space-wide;
+                    spacing: Theme.space-wide;
+                    Words { text: root.job; overflow: elide; horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 180px;
+                            height: 6px;
+                            border-radius: Theme.radius-bar;
+                            background: Theme.raise2;
+                            clip: true;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * (root.job != "" ? clamp(root.part, 0, 1) : 0);
+                                animate width { duration: root.job != "" ? Motion.move : 0ms; easing: ease-out; }
+                                border-radius: Theme.radius-bar;
+                                background: Theme.accent;
+                            }
+                            if root.job != "" && Motion.moves: Rectangle {
+                                x: mod(animation-tick(), 1100ms) / 1100ms * (parent.width + self.width) - self.width;
+                                width: 60px;
+                                background: @linear-gradient(90deg, Theme.fg.with-alpha(0) 0%, Theme.fg.with-alpha(60%) 50%, Theme.fg.with-alpha(0) 100%);
+                            }
+                        }
                     }
+                    Button { text: "Cancel"; clicked => { Act.run("stop"); } }
                 }
-                Button { text: "Cancel"; clicked => { Act.run("stop"); } }
             }
-            HorizontalLayout {
+            Rectangle {
                 height: 28px;
-                padding-left: Theme.space-wide;
-                padding-right: Theme.space-wide;
                 Words {
+                    property <bool> held;
+                    property <float> shake: held ? 1 : 0;
+                    animate shake { duration: held ? 0ms : Motion.shake; easing: linear; }
+                    property <bool> alarmed: root.warn;
+                    changed alarmed => {
+                        if (self.alarmed) {
+                            self.held = true;
+                            if (self.shake < 2) { self.held = false; }
+                        }
+                    }
+                    x: Theme.space-wide + sin(self.shake * 1080deg) * self.shake * 6px;
+                    width: parent.width - 2 * Theme.space-wide;
+                    animate color { duration: Motion.move; }
                     text: root.status;
                     font-size: Theme.text-note;
                     color: root.warn ? Theme.amber : Theme.mute;
@@ -652,60 +1006,72 @@ export component Files inherits Window {
             low := Toolbar {
                 visible: root.toolbar == "bottom";
                 height: self.visible ? 50px : 0px;
-                left: root.left; right: root.right; path: root.path;
+                left: root.left; right: root.right; path: root.path; enter-x: root.enter-x;
                 writing: root.writing && root.toolbar == "bottom"; finding: root.finding; found: root.found;
                 done => { keys.focus(); }
             }
+            if root.preview != "": Rectangle { height: 54px; }
         }
     }
 
-    if menu-open: Rectangle {
-        TouchArea {
-            pointer-event(event) => { if (event.kind == PointerEventKind.down) { root.menu-open = false; } }
+    // Other colours come out of a veil, since a global cannot move by itself.
+    property <bool> veiled;
+    property <float> veil: veiled ? 1 : 0;
+    animate veil { duration: veiled ? 0ms : Motion.turn; easing: ease-out; }
+    property <color> ground: Theme.bg;
+    changed ground => {
+        if (!root.waiting) {
+            root.veiled = true;
+            // Read in between, or it would not move at all.
+            if (root.veil < 2) { root.veiled = false; }
         }
-        Rectangle {
-            x: clamp(root.menu-x, 4px, max(4px, root.width - self.width - 4px));
-            y: clamp(root.menu-y, 4px, max(4px, root.height - self.height - 4px));
-            width: 230px;
-            height: entries.preferred-height;
-            border-radius: Theme.radius-card;
-            background: Theme.raise;
-            border-width: Theme.border-thin;
-            border-color: Theme.line-rest;
-            drop-shadow-blur: 14px;
-            drop-shadow-color: Theme.shade;
-            entries := VerticalLayout {
-                padding: Theme.space-snug;
-                for choice in root.menu: Rectangle {
-                    height: 32px;
-                    border-radius: Theme.radius-tile;
-                    background: press.has-hover ? Theme.raise2 : transparent;
-                    accessible-role: button;
-                    accessible-label: choice.text;
-                    accessible-action-default => { Act.choose(choice.id); }
-                    HorizontalLayout {
-                        padding-left: Theme.space-large;
-                        padding-right: Theme.space-large;
-                        spacing: Theme.space-large;
-                        VerticalLayout {
-                            alignment: center;
-                            Glyph { name: choice.icon; tint: choice.alarm ? Theme.red : Theme.mute; }
-                        }
-                        Words { text: choice.text; color: choice.alarm ? Theme.red : Theme.fg; overflow: elide; horizontal-stretch: 1; }
-                    }
-                    press := TouchArea { mouse-cursor: pointer; clicked => { Act.choose(choice.id); } }
-                }
-            }
-        }
+    }
+    if root.veil > 0: Rectangle { background: Theme.bg; opacity: root.veil * 0.85; }
+
+    if menu-open: Menu {
+        shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
+        left => { root.menu-open = false; }
+    }
+    // Once more as it leaves, when it can no longer be used.
+    if !menu-open && menu-shown > 0: Menu {
+        still: true;
+        shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
     }
 
     if asking: Question {
-        title: root.ask-title;
-        text: root.ask-text;
-        field: root.ask-field;
-        name: root.ask-name;
-        stem: root.ask-stem;
-        many: root.ask-many;
-        choices: root.ask-choices;
+        shown: root.ask-shown;
+        title: root.ask-title; text: root.ask-text;
+        field: root.ask-field; name: root.ask-name; stem: root.ask-stem;
+        many: root.ask-many; choices: root.ask-choices;
+        written <=> root.ask-written; all <=> root.ask-all;
+    }
+    if !asking && ask-shown > 0: Question {
+        still: true;
+        shown: root.ask-shown;
+        title: root.ask-title; text: root.ask-text;
+        field: root.ask-field; name: root.ask-written;
+        many: root.ask-many; choices: root.ask-choices;
+        written <=> root.ask-written; all <=> root.ask-all;
+    }
+
+    if preview != "": Rectangle {
+        TouchArea { enabled: root.guarded; }
+        Rectangle {
+            y: parent.height - self.height;
+            height: 54px;
+            background: Theme.raise2;
+            TouchArea { }
+            HorizontalLayout {
+                padding: Theme.space-large;
+                padding-left: Theme.space-wide;
+                spacing: Theme.space-base;
+                Words { text: root.preview-count; color: Theme.mute; }
+                Words { text: root.preview; overflow: elide; horizontal-stretch: 1; }
+                if !root.preview-over: Button { text: root.preview-paused ? "Go on" : "Pause"; clicked => { Act.preview("pause"); } }
+                if !root.preview-over: Button { text: "Next"; clicked => { Act.preview("next"); } }
+                if root.preview-over: Button { text: "Again"; primary: true; clicked => { Act.preview("again"); } }
+                Button { text: "Close"; clicked => { Act.preview("quit"); } }
+            }
+        }
     }
 }
