@@ -24,6 +24,7 @@ macro_rules! both {
 }
 
 both! {
+    set_title_left, set_b_title, (value: SharedString) -> ();
     set_columns, set_b_columns, (value: ModelRc<Column>) -> ();
     set_fixed, set_b_fixed, (value: f32) -> ();
     set_grid, set_b_grid, (value: bool) -> ();

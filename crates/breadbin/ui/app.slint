@@ -64,9 +64,12 @@ export global Act {
     callback open(int);
     callback drag(int);
     // This one can be seen, so its picture is wanted.
-    callback need(int);
+    callback need(int, bool);
+    // The right side is used from now on, or the left.
+    callback use-side(bool);
     // The folder that something is dragged over: a row, or a place.
-    callback over(int, string);
+    // Then whether it is on the right, and whether it is there or has left.
+    callback over(int, string, bool, bool);
     // Where the menu goes, and what is under it, or -1.
     callback menu(int, length, length);
     callback menu-at(length, length);
@@ -103,6 +106,7 @@ export global Act {
 }
 
 component Spot inherits TouchArea {
+    in property <bool> right;
     in property <int> index;
     in property <bool> single;
     in property <bool> selected;
@@ -111,7 +115,7 @@ component Spot inherits TouchArea {
     // Pressed on one of many that are selected, which may be a drag of all.
     property <bool> waiting;
     property <bool> gone;
-    changed has-hover => { Act.over(self.has-hover ? root.index : -1, ""); }
+    changed has-hover => { Act.over(root.index, "", root.right, self.has-hover); }
     // A finger scrolls, so what it touches is only chosen when it is lifted.
     property <bool> finger;
     Timer {
@@ -124,6 +128,7 @@ component Spot inherits TouchArea {
     }
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down) {
+            Act.use-side(root.right);
             root.finger = event.touch-finger-id != 0;
         }
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
@@ -158,6 +163,7 @@ component Spot inherits TouchArea {
 }
 
 component Line inherits Rectangle {
+    in property <bool> right;
     in property <Row> file;
     in property <int> index;
     in property <[Column]> columns;
@@ -178,14 +184,14 @@ component Line inherits Rectangle {
     property <float> strength: file.faint ? 0.55 : 1;
     animate strength { duration: Motion.fade; }
     opacity: root.strength * clamp(root.come, 0, 1);
-    init => { Act.need(root.index); }
-    changed file => { Act.need(root.index); }
+    init => { Act.need(root.index, root.right); }
+    changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
     accessible-item-selected: file.selected;
-    accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
+    accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
+    spot := Spot { right: root.right; index: root.index; single: root.single; selected: root.file.selected; }
     HorizontalLayout {
         x: spot.has-hover ? 5px : 0px;
         animate x { duration: Motion.move; easing: Curve.usual; }
@@ -216,6 +222,7 @@ component Line inherits Rectangle {
 }
 
 component Tile inherits Rectangle {
+    in property <bool> right;
     in property <Row> file;
     in property <int> index;
     in property <length> icon;
@@ -236,14 +243,14 @@ component Tile inherits Rectangle {
     property <float> strength: file.faint ? 0.55 : 1;
     animate strength { duration: Motion.fade; }
     opacity: root.strength * clamp(root.come, 0, 1);
-    init => { Act.need(root.index); }
-    changed file => { Act.need(root.index); }
+    init => { Act.need(root.index, root.right); }
+    changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
     accessible-item-selected: file.selected;
-    accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
+    accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
+    spot := Spot { right: root.right; index: root.index; single: root.single; selected: root.file.selected; }
     Glyph {
         x: (parent.width - self.width) / 2;
         y: Theme.space-large;
@@ -405,7 +412,7 @@ component Sidebar inherits Rectangle {
             press := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Act.go(place.path); }
-                changed has-hover => { Act.over(-1, self.has-hover ? place.path : ""); }
+                changed has-hover => { Act.over(-1, place.path, false, self.has-hover); }
             }
             if place.eject != "": Button {
                 x: parent.width - self.width;
@@ -883,6 +890,13 @@ component Pane inherits Rectangle {
     in property <length> icon-size;
     in property <length> row-height;
     in property <string> empty;
+    // With two sides, each says what it shows, and one of them is used.
+    in property <string> title;
+    in property <bool> right;
+    in property <bool> two;
+    in property <bool> used: true;
+    property <float> bright: used ? 1 : 0;
+    animate bright { duration: Motion.move; easing: ease-out; }
     callback take-keys;
 
     // The one with the keys, or -1.
@@ -957,6 +971,32 @@ component Pane inherits Rectangle {
     public function to-top() { tiles.content-y = 0; lines.content-y = 0; }
 
     VerticalLayout {
+        Rectangle {
+            height: root.two ? 28px : 0px;
+            animate height { duration: Motion.move; easing: ease-out; }
+            clip: true;
+            Rectangle {
+                x: Theme.space-base;
+                y: 0;
+                width: parent.width - 2 * Theme.space-base;
+                height: 24px;
+                border-radius: Theme.radius-tile;
+                background: Theme.raise2;
+                opacity: root.bright;
+            }
+            Words {
+                x: Theme.space-base + Theme.space-large;
+                y: 0;
+                width: parent.width - 2 * self.x;
+                height: 24px;
+                text: root.title;
+                color: root.used ? Theme.fg : Theme.mute;
+                animate color { duration: Motion.move; }
+                font-size: Theme.text-note;
+                overflow: elide;
+            }
+            TouchArea { clicked => { Act.use-side(root.right); root.take-keys(); } }
+        }
         if !root.grid: Rectangle {
             height: 30px;
             HorizontalLayout {
@@ -977,13 +1017,13 @@ component Pane inherits Rectangle {
                     }
                     accessible-role: button;
                     accessible-label: "Sort by " + column.title;
-                    accessible-action-default => { Act.sort(column.id); }
+                    accessible-action-default => { Act.use-side(root.right); Act.sort(column.id); }
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { Act.sort(column.id); }
+                        clicked => { Act.use-side(root.right); Act.sort(column.id); }
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                                Act.columns(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                Act.use-side(root.right); Act.columns(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                             }
                         }
                     }
@@ -995,7 +1035,7 @@ component Pane inherits Rectangle {
                         mouse-cursor: col-resize;
                         moved => {
                             if (self.pressed) {
-                                Act.width(column.id, column.width - (self.mouse-x - self.pressed-x));
+                                Act.use-side(root.right); Act.width(column.id, column.width - (self.mouse-x - self.pressed-x));
                             }
                         }
                         pointer-event(event) => {
@@ -1010,6 +1050,7 @@ component Pane inherits Rectangle {
             clip: true;
             // Below what takes the mouse, since they are gone.
             for old in root.stays > 0 && !root.before-grid ? root.before : []: Line {
+ right: root.right;
                 x: Theme.space-base - (1 - root.stays) * root.enter-x * 2;
                 y: old.index * root.row-height + root.before-y - (1 - root.stays) * root.enter-y;
                 width: lines.width;
@@ -1018,6 +1059,7 @@ component Pane inherits Rectangle {
                 file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
             }
             for old in root.stays > 0 && root.before-grid ? root.before : []: Tile {
+ right: root.right;
                 x: root.cross(old.index) + 3px - (1 - root.stays) * root.enter-x * 2;
                 y: floor(old.index / root.across) * root.tile-height + root.before-y + 3px - (1 - root.stays) * root.enter-y;
                 width: tiles.width / root.across - 6px;
@@ -1026,6 +1068,7 @@ component Pane inherits Rectangle {
                 file: old.row; index: -1; icon: root.icon-size;
             }
             for old in root.settled < 1 && !root.grid ? root.gone : []: Line {
+ right: root.right;
                 x: Theme.space-base;
                 y: old.index * root.row-height + lines.content-y;
                 width: lines.width;
@@ -1034,6 +1077,7 @@ component Pane inherits Rectangle {
                 file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
             }
             for old in root.settled < 1 && root.grid ? root.gone : []: Tile {
+ right: root.right;
                 x: root.cross(old.index) + 3px;
                 y: floor(old.index / root.across) * root.tile-height + tiles.content-y + 3px;
                 width: tiles.width / root.across - 6px;
@@ -1044,6 +1088,7 @@ component Pane inherits Rectangle {
             TouchArea {
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down) {
+                        Act.use-side(root.right);
                         Act.pick(-1, event.modifiers.control, event.modifiers.shift);
                         root.take-keys();
                         if (event.button == PointerEventButton.right) {
@@ -1064,6 +1109,7 @@ component Pane inherits Rectangle {
                     width: lines.width;
                     property <float> entry: root.entered >= 1 ? 1 : root.come(i + lines.content-y / root.row-height);
                     Line {
+ right: root.right;
                         x: (1 - parent.entry) * root.enter-x;
                         y: root.settled == 1 || row.was < 0 ? 0px : root.off((row.was - i) * root.row-height);
                         width: 100%;
@@ -1081,6 +1127,7 @@ component Pane inherits Rectangle {
                 for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
                     height: root.tile-height;
                     for column in min(root.across, root.rows.length - line * root.across): Tile {
+ right: root.right;
                         property <float> entry: root.entered >= 1 ? 1 : root.come((line + tiles.content-y / root.tile-height) * 3 + column);
                         property <bool> moves: root.settled != 1 && self.file.was >= 0;
                         come: self.file.was < 0 ? min(self.entry, root.settled) : self.entry;
@@ -1106,7 +1153,7 @@ component Pane inherits Rectangle {
                 border-radius: root.grid ? Theme.radius-card : Theme.radius-tile;
                 border-width: Theme.border-thin;
                 border-color: Theme.line-hover;
-                opacity: root.ring;
+                opacity: root.ring * (0.35 + 0.65 * root.bright);
             }
             if root.rows.length == 0: Words {
                 y: (1 - root.entered) * 24px;
@@ -1169,6 +1216,12 @@ export component Files inherits Window {
     // The same for the files on the right, if there are two sides.
     in property <bool> split;
     in property <bool> on-right;
+    in property <string> title-left;
+    in property <string> b-title;
+    // Where the right side starts.
+    out property <length> b-from: other.absolute-position.x;
+    property <float> apart: split ? 1 : 0;
+    animate apart { duration: Motion.enter; easing: ease-out; }
     in property <[Column]> b-columns;
     in property <length> b-fixed;
     in property <[Row]> b-rows;
@@ -1372,7 +1425,8 @@ export component Files inherits Window {
                         vertical-stretch: 1;
                         files := Pane {
                             x: 0;
-                            width: root.split ? (parent.width - 1px) / 2 : parent.width;
+                            width: parent.width - parent.width / 2 * root.apart;
+ two: root.split; used: !root.split || !root.on-right; title: root.title-left;
                             columns: root.columns;
                             fixed: root.fixed;
                             rows: root.rows;
@@ -1394,8 +1448,9 @@ export component Files inherits Window {
                             take-keys => { keys.focus(); }
                         }
                         other := Pane {
-                            x: parent.width - self.width;
-                            visible: root.split;
+                            x: parent.width - self.width * root.apart;
+                            visible: root.apart > 0;
+ right: true; two: true; used: root.on-right; title: root.b-title;
                             width: (parent.width - 1px) / 2;
                             columns: root.b-columns;
                             fixed: root.b-fixed;
@@ -1417,7 +1472,10 @@ export component Files inherits Window {
                             gone: root.b-gone;
                             take-keys => { keys.focus(); }
                         }
-                        if root.split: Rectangle { width: 1px; background: Theme.line-rest; }
+                        if root.apart > 0: Rectangle {
+ x: parent.width - parent.width / 2 * root.apart; width: 1px; background: Theme.line-rest; }
+                        // It is on its way out, and nothing in it is known any more.
+                        if root.apart > 0 && !root.split: TouchArea { }
                     }
                 }
                 if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }

@@ -513,6 +513,24 @@ const STEPS: &[(&str, &[Beat])] = &[
         &[Run(close_tab), Wait(1000), Run(close_tab), Wait(1000)],
     ),
     (
+        "Two sides: the second slides in, and the ring follows",
+        &[
+            Run(|a| a.act(Do::Split)),
+            Wait(1300),
+            Run(|a| {
+                a.act(Do::OtherSide);
+                go(a, "Pictures");
+            }),
+            Wait(1300),
+            Run(|a| a.step(1, false)),
+            Wait(600),
+            Run(|a| a.act(Do::OtherSide)),
+            Wait(700),
+            Run(|a| a.act(Do::Split)),
+            Wait(1000),
+        ],
+    ),
+    (
         "The grid: files rise one after another",
         &[
             Run(|a| go(a, "Documents")),

@@ -13,7 +13,8 @@ const SETTLE: Duration = Duration::from_millis(80);
 
 pub struct Watch {
     events: Arc<OwnedFd>,
-    now: Option<i32>,
+    /// For the left and the right side.
+    now: [Option<i32>; 2],
 }
 
 impl Watch {
@@ -32,7 +33,10 @@ impl Watch {
                 thread::sleep(SETTLE);
             }
         });
-        Some(Self { events, now: None })
+        Some(Self {
+            events,
+            now: [None; 2],
+        })
     }
 
     fn add(&self, folder: &Path) -> Option<i32> {
@@ -52,15 +56,24 @@ impl Watch {
         self.add(folder)
     }
 
-    /// Watch this folder instead of the one before.
-    pub fn follow(&mut self, folder: &Path, keep: &[Option<i32>]) {
+    /// Watch this folder on one side instead of the one before.
+    pub fn follow(&mut self, right: bool, folder: &Path, keep: &[Option<i32>]) {
         let new = self.add(folder);
-        if let Some(old) = self
-            .now
-            .filter(|_| self.now != new && !keep.contains(&self.now))
-        {
-            let _ = inotify::remove_watch(&*self.events, old);
+        self.change(right, new, keep);
+    }
+
+    fn change(&mut self, right: bool, new: Option<i32>, keep: &[Option<i32>]) {
+        let old = std::mem::replace(&mut self.now[usize::from(right)], new);
+        if old.is_some() && !self.now.contains(&old) && !keep.contains(&old) {
+            let _ = inotify::remove_watch(&*self.events, old.unwrap_or_default());
         }
-        self.now = new;
+    }
+
+    /// There is only one side from now on: this one, which is then the left.
+    pub fn only(&mut self, right: bool, keep: &[Option<i32>]) {
+        if right {
+            self.now.swap(0, 1);
+        }
+        self.change(true, None, keep);
     }
 }

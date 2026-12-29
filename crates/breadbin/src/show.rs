@@ -138,6 +138,10 @@ pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
         Act::OnlyHere => ("only_here", "pin", "Look different only here"),
         Act::NewTab => ("new_tab", "pip", "Open in a new tab"),
         Act::CloseTab => ("close_tab", "x", "Close the tab"),
+        Act::Split => ("split", "panel", "Two sides, or one"),
+        Act::OtherSide => ("other_side", "next", "Other side"),
+        Act::CopyAcross => ("copy_across", "note", "Copy to the other side"),
+        Act::MoveAcross => ("move_across", "arrow", "Move to the other side"),
         Act::NextTab => ("next_tab", "next", "Next tab"),
     }
 }

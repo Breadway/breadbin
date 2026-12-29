@@ -50,7 +50,7 @@ impl App {
 
     /// Follow the keys to another file, or see what changed in this one.
     pub(super) fn look_on(&mut self) {
-        if !self.window.get_peek_open() || self.reading && self.all.is_empty() {
+        if self.aside || !self.window.get_peek_open() || self.reading && self.all.is_empty() {
             return;
         }
         let Some(shown) = self.current.and_then(|n| self.get(n)) else {
