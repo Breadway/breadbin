@@ -32,7 +32,7 @@ use slint::{
 };
 
 use crate::{
-    Act, Choice, Column, Files, Place, Row, Theme,
+    Act, Choice, Column, Files, Gone, Motion, Place, Row, Theme,
     disks::{self, Disk},
     drag::{Drags, Moved},
     keys::{self, Press},
@@ -43,6 +43,8 @@ use crate::{
     watch::Watch,
     work::{self, Job, Question, Reply, Running, Said},
 };
+
+pub mod preview;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -124,7 +126,9 @@ struct App {
     seen: Vec<usize>,
     selected: BTreeSet<OsString>,
     current: Option<usize>,
-    /// The rows that were drawn as selected or current.
+    /// What the rows are, in the order they were last drawn in.
+    placed: Vec<PathBuf>,
+    /// The rows that were drawn as selected.
     marked: BTreeSet<usize>,
     anchor: usize,
     find: String,
@@ -133,6 +137,10 @@ struct App {
     /// Grows with every read, so that a slow one cannot replace a newer.
     turn: u64,
     reading: bool,
+    /// Other files than before are about to be shown, from this side.
+    fresh: Option<f32>,
+    /// The side that is, where the folders do not tell.
+    toward: Option<f32>,
     /// Select this once it is there.
     wanted: Option<OsString>,
     problem: String,
@@ -295,12 +303,18 @@ const PICKING: [Do; 12] = [
     Do::Properties,
 ];
 
-/// Open a window, or one that chooses something for another program.
-pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn std::error::Error>> {
+/// Open a window, or one that chooses something for another program, or one
+/// that shows every animation.
+pub fn run(
+    folder: Option<OsString>,
+    pick: Option<Pick>,
+    preview: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/".into());
     let start = match folder {
+        Some(folder) if preview => home.join(folder),
         Some(folder) => {
             let uri = folder.to_str().and_then(names::from_uri);
             let path = uri.unwrap_or_else(|| PathBuf::from(&folder));
@@ -319,6 +333,9 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
         None => home.clone(),
     };
     let window = Files::new()?;
+    if preview {
+        talk::be_quiet();
+    }
     let id = if pick.is_some() {
         "breadbin-picker"
     } else {
@@ -331,6 +348,7 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
     let mut app = App {
         window: window.clone_strong(),
         rows,
+        placed: Vec::new(),
         config: Config::default(),
         config_text: String::new(),
         keys: keys::all(&Config::default())?,
@@ -352,6 +370,8 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
         jump: (String::new(), None),
         turn: 0,
         reading: false,
+        fresh: None,
+        toward: None,
         wanted: None,
         problem: String::new(),
         said: String::new(),
@@ -390,7 +410,7 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
     if !app.knead {
         look::from_wallpaper(&app.window);
     }
-    if app.pick.is_none() {
+    if app.pick.is_none() && !preview {
         let answer =
             |request| talk::reply_to(|to| later(move |app| drop(to.send(app.asked_for(&request)))));
         if let Err(error) = talk::listen(answer) {
@@ -435,7 +455,16 @@ pub fn run(folder: Option<OsString>, pick: Option<Pick>) -> Result<(), Box<dyn s
     }
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     connect(&window);
+    // What comes in first would be over before the window is there to see.
+    let mut drawn = false;
+    let _ = window.window().set_rendering_notifier(move |state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering) && !drawn {
+            drawn = true;
+            later(|app| app.window.set_waiting(false));
+        }
+    });
     window.show()?;
+    let _steps = preview.then(|| preview::start(&window));
     let timer = slint::Timer::default();
     // The window has no place on the screen before the first turn of the loop.
     timer.start(
@@ -664,7 +693,15 @@ impl App {
         w.set_toolbar(side(here.toolbar.place).into());
         w.set_sidebar(side(here.sidebar.place).into());
         w.set_sidebar_width(here.sidebar.width as f32);
-        w.set_grid(here.view == View::Grid);
+        let grid = here.view == View::Grid;
+        let turned = w.get_grid() != grid;
+        w.set_grid(grid);
+        let moves = w.global::<Motion>();
+        moves.set_own(here.motion.map_or(-1.0, look::pace));
+        moves.set_own_bounces(here.motion == Some(config::Motion::Bouncy));
+        if turned {
+            self.come_in(0.0);
+        }
         w.set_single(here.click == Click::Single);
         w.set_icon_size(here.icon_size as f32);
         w.set_row_height(here.row_height as f32);
@@ -689,6 +726,22 @@ impl App {
         w.set_fixed(fixed);
         self.fill_places();
         self.fill_tools();
+    }
+
+    /// Let the files that are shown now come in, in place of others: from the
+    /// right with 1, from the left with -1, or from below with 0.
+    fn come_in(&self, side: f32) {
+        self.set_side(side);
+        self.window.set_entering(true);
+        // It only moves from there if it was asked for there.
+        self.window.get_entered();
+        self.window.set_entering(false);
+    }
+
+    fn set_side(&self, side: f32) {
+        self.window.set_enter_x(side * 90.0);
+        let below = if side == 0.0 { 48.0 } else { 0.0 };
+        self.window.set_enter_y(below);
     }
 
     fn fill_tools(&self) {
@@ -797,6 +850,8 @@ impl App {
                 place.eject = format!("eject:{}", disk.id).into();
             }
         }
+        let here = all.iter().position(|p| p.here);
+        self.window.set_here(here.map_or(-1, |n| n as i32));
         self.window.set_places(list(all));
     }
 
@@ -821,6 +876,16 @@ impl App {
             self.forward.clear();
         }
         let moved = to != self.at || self.turn == 0;
+        let side = match (&self.at, &to) {
+            (Location::Folder(old), Location::Folder(new)) if old == new => 0.0,
+            (Location::Folder(old), Location::Folder(new)) if new.starts_with(old) => 1.0,
+            (Location::Folder(old), Location::Folder(new)) if old.starts_with(new) => -1.0,
+            _ => 0.0,
+        };
+        let side = self.toward.take().unwrap_or(side);
+        if moved {
+            self.go_out(side);
+        }
         self.at = to;
         if moved {
             self.selected.clear();
@@ -835,6 +900,7 @@ impl App {
             self.window.set_finding(false);
             self.window.set_found("".into());
             self.window.invoke_to_top();
+            self.fresh = Some(side);
         }
         let (title, path) = match &self.at {
             Location::Trash => ("Trash".into(), "Trash".into()),
@@ -941,6 +1007,9 @@ impl App {
         let there: BTreeSet<_> = self.all.iter().map(|s| s.path.as_os_str()).collect();
         self.selected.retain(|p| there.contains(p.as_os_str()));
         self.fill();
+        if let Some(side) = self.fresh.take() {
+            self.come_in(side);
+        }
     }
 
     fn get(&self, index: usize) -> Option<&Shown> {
@@ -987,22 +1056,90 @@ impl App {
         self.sift();
         self.current = self.current.filter(|i| *i < self.seen.len());
         let columns = self.here().columns;
+        let now: Vec<PathBuf> = self
+            .seen
+            .iter()
+            .map(|i| self.all[*i].path.clone())
+            .collect();
+        let old = std::mem::replace(&mut self.placed, now);
+        let slides = self.fresh.is_none() && old != self.placed;
+        let was: HashMap<&Path, usize> = if slides {
+            old.iter()
+                .enumerate()
+                .map(|(n, p)| (p.as_path(), n))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        if slides {
+            self.leave(&old);
+        }
         let rows = self.seen.iter().enumerate().map(|(n, i)| {
             let shown = &self.all[*i];
+            let was = if slides {
+                was.get(shown.path.as_path()).map_or(-1, |n| *n as i32)
+            } else {
+                // It may still be on its way from there.
+                self.rows.row_data(n).map_or(n as i32, |row| row.was)
+            };
             Row {
                 name: shown.entry.name.to_string_lossy().as_ref().into(),
                 icon: show::icon(&shown.entry).into(),
                 cells: list(columns.iter().map(|c| self.cell(shown, *c)).collect()),
                 selected: self.selected.contains(shown.path.as_os_str()),
-                current: self.current == Some(n),
                 faint: shown.entry.hidden || self.cut.contains(&shown.path),
                 picture: self.picture_of(shown).unwrap_or_default(),
+                was,
             }
         });
         let rows: Vec<Row> = rows.collect();
         self.rows.set_vec(rows);
+        if slides {
+            // Not for what was only left out by a search.
+            self.window
+                .set_glows(self.find.is_empty() && !old.is_empty());
+            self.window.set_sliding(true);
+            // As in `come_in`.
+            self.window.get_settled();
+            self.window.get_glow();
+            self.window.set_sliding(false);
+        }
         self.marked = self.lit();
         self.tell();
+    }
+
+    /// Keep those in view that are not there any more, to see them go.
+    fn leave(&self, old: &[PathBuf]) {
+        let there: BTreeSet<&Path> = self.placed.iter().map(PathBuf::as_path).collect();
+        let mut gone = self.in_view();
+        gone.retain(|g| {
+            let path = old.get(g.index as usize);
+            path.is_some_and(|p| !there.contains(p.as_path()))
+        });
+        self.window.set_gone(list(gone));
+    }
+
+    /// The rows that can be seen, as they were last drawn.
+    fn in_view(&self) -> Vec<Gone> {
+        let first = self.window.get_first().max(0);
+        let rows = (first..first + self.window.get_seen()).map_while(|index| {
+            let row = self.rows.row_data(index as usize)?;
+            Some(Gone { row, index })
+        });
+        rows.collect()
+    }
+
+    /// Let the files that are shown now go, to make way for another folder.
+    fn go_out(&self, side: f32) {
+        let w = &self.window;
+        w.set_gone(ModelRc::default());
+        w.set_before(list(self.in_view()));
+        w.invoke_remember();
+        self.set_side(side);
+        w.set_leaving(true);
+        // As in `come_in`.
+        w.get_stays();
+        w.set_leaving(false);
     }
 
     fn picture_of(&self, shown: &Shown) -> Option<slint::Image> {
@@ -1046,11 +1183,18 @@ impl App {
         }
     }
 
-    /// The rows that are selected or have the keys.
+    /// The rows that are selected.
     fn lit(&self) -> BTreeSet<usize> {
-        let chosen = |i: &usize| self.selected.contains(self.all[*i].path.as_os_str());
-        let all = self.seen.iter().enumerate().filter(|(_, i)| chosen(i));
-        all.map(|(n, _)| n).chain(self.current).collect()
+        let chosen = |n: &usize| {
+            let shown = self.get(*n);
+            shown.is_some_and(|s| self.selected.contains(s.path.as_os_str()))
+        };
+        // Mostly it is only the current one, and a folder can be very full.
+        match (self.selected.len(), self.current.filter(chosen)) {
+            (0, _) => BTreeSet::new(),
+            (1, Some(one)) => [one].into(),
+            _ => (0..self.seen.len()).filter(chosen).collect(),
+        }
     }
 
     /// Only what is selected is different, so only those rows are touched.
@@ -1061,9 +1205,8 @@ impl App {
                 continue;
             };
             let selected = self.selected.contains(self.all[*i].path.as_os_str());
-            let current = self.current == Some(*n);
-            if (row.selected, row.current) != (selected, current) {
-                (row.selected, row.current) = (selected, current);
+            if row.selected != selected {
+                row.selected = selected;
                 self.rows.set_row_data(*n, row);
             }
         }
@@ -1073,6 +1216,7 @@ impl App {
 
     fn tell(&self) {
         let w = &self.window;
+        w.set_current(self.current.map_or(-1, |n| n as i32));
         w.set_ready(self.is_ready());
         let empty = match (&self.at, self.find.is_empty()) {
             (Location::Found(..), _) if self.reading => "Searching\u{2026}",
@@ -1177,6 +1321,7 @@ impl App {
 
     fn come_to(&mut self, n: usize) {
         let tab = self.tabs[n].clone();
+        self.toward = Some(if n > self.tab { 1.0 } else { -1.0 });
         self.tab = n;
         (self.back, self.forward) = (tab.back, tab.forward);
         // Read again even if it is the same folder.
@@ -1415,9 +1560,7 @@ impl App {
     // Selecting
 
     fn chosen(&self) -> Vec<&Shown> {
-        let seen = self.seen.iter().map(|i| &self.all[*i]);
-        seen.filter(|s| self.selected.contains(s.path.as_os_str()))
-            .collect()
+        self.lit().into_iter().filter_map(|n| self.get(n)).collect()
     }
 
     fn chosen_paths(&self) -> Vec<PathBuf> {
@@ -1712,12 +1855,14 @@ impl App {
             Do::Back => {
                 if let Some(to) = self.back.pop() {
                     self.forward.push(self.at.clone());
+                    self.toward = Some(-1.0);
                     self.go(to, false);
                 }
             }
             Do::Forward => {
                 if let Some(to) = self.forward.pop() {
                     self.back.push(self.at.clone());
+                    self.toward = Some(1.0);
                     self.go(to, false);
                 }
             }
@@ -2161,8 +2306,22 @@ impl App {
         if let Err(e) = put_on_clipboard("text/uri-list", &uris) {
             return self.fail(&format!("wl-copy: {}", work::reason(&e)));
         }
-        self.cut = if cut { chosen } else { Vec::new() };
-        self.fill();
+        self.fade_cut(if cut { chosen } else { Vec::new() });
+    }
+
+    /// Only those rows are touched, or they would be made anew and not fade.
+    fn fade_cut(&mut self, cut: Vec<PathBuf>) {
+        let old = std::mem::replace(&mut self.cut, cut);
+        for (n, i) in self.seen.iter().enumerate() {
+            let shown = &self.all[*i];
+            if !old.contains(&shown.path) && !self.cut.contains(&shown.path) {
+                continue;
+            }
+            if let Some(mut row) = self.rows.row_data(n) {
+                row.faint = shown.entry.hidden || self.cut.contains(&shown.path);
+                self.rows.set_row_data(n, row);
+            }
+        }
     }
 
     fn paste(&mut self) {
@@ -2762,6 +2921,8 @@ impl App {
         w.set_ask_text(text.into());
         w.set_ask_field(field.is_some());
         let (name, stem) = field.unwrap_or_default();
+        w.set_ask_written(name.as_str().into());
+        w.set_ask_all(false);
         w.set_ask_name(name.into());
         w.set_ask_stem(stem);
         w.set_ask_many(many);

@@ -20,6 +20,7 @@ const USAGE: &str = "Usage:
   breadbin [FOLDER]                     open a window
   breadbin msg [--window PID] REQUEST   ask an open window, in JSON
   breadbin picker [on|off]              let other programs choose files with it
+  breadbin --preview [MOTION]           show every animation, on made-up files
 See the README for requests, such as {\"request\":\"state\"}.";
 
 fn main() {
@@ -33,6 +34,13 @@ fn main() {
         }
         ["--portal"] => portal::serve().map_err(|e| e.to_string()),
         ["--pick"] => choose(),
+        ["--preview"] => app::preview::show(None),
+        ["--preview", motion] => app::preview::show(Some(motion)),
+        // Only started by the one above.
+        ["--previewing"] if app::preview::is_safe() => {
+            app::run(Some("Documents".into()), None, true).map_err(|e| e.to_string())
+        }
+        ["--previewing"] => Err(USAGE.into()),
         ["picker", "on" | "off"] => switch::set(words[1] == "on").map_err(|e| e.to_string()),
         ["picker"] if !std::path::Path::new("picker").is_dir() => switch::is_on()
             .map(|on| println!("{}", if on { "on" } else { "off" }))
@@ -41,7 +49,7 @@ fn main() {
         ["msg", "--window", window, request] => message(request, Some(window)),
         // A folder can be called msg as well.
         ["msg", ..] if args.len() > 1 => Err(USAGE.into()),
-        [] | [_] => app::run(args.into_iter().next(), None).map_err(|e| e.to_string()),
+        [] | [_] => app::run(args.into_iter().next(), None, false).map_err(|e| e.to_string()),
         _ => Err(USAGE.into()),
     };
     if let Err(error) = result {
@@ -53,7 +61,7 @@ fn main() {
 /// Only started by the portal. What was chosen is printed, or nothing.
 fn choose() -> Result<(), String> {
     let pick = serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
-    app::run(None, Some(pick)).map_err(|e| e.to_string())
+    app::run(None, Some(pick), false).map_err(|e| e.to_string())
 }
 
 fn message(request: &str, window: Option<&str>) -> Result<(), String> {
