@@ -167,6 +167,65 @@ def control(keys, app):
     shutil.rmtree(TOP + "/past")
     pause(0.6)
 
+    # The sidebar: Home, Stick and Trash, each 36 high
+    os.makedirs(TOP + "/pins/left")
+    os.makedirs(TOP + "/pins/right")
+    write("pins/some.txt", "some")
+    msg("go", path=TOP + "/pins")
+    pause(0.7)
+    side = lambda: state()["sidebar"]
+    usual = ["home", "documents", "downloads", "pictures", "disks", "trash"]
+    left, right = "~/files/pins/left", "~/files/pins/right"
+
+    def drag_to(start, end, name=None):
+        keys.move(*start)
+        keys.button(LEFT, 1)
+        keys.glide(start, end, 25)
+        pause(0.4)
+        if name:
+            shot(name)
+        keys.button(LEFT, 0)
+        pause(0.7)
+
+    check("the sidebar is as usual", side() == usual, side())
+    drag_to((400, 96), (100, 93), "pin")
+    check("a folder dropped between places is added there", side() == usual[:4] + [left] + usual[4:], side())
+    check("and nothing was moved", names("pins") == ["left", "right", "some.txt"] and state()["menu"] is None, state()["menu"])
+    drag_to((100, 111), (100, 62), "pin-move")
+    check("a place can be moved", side() == [left] + usual, side())
+    check("without going there", at() == TOP + "/pins", at())
+    keys.click(100, 75)
+    pause(0.6)
+    check("a click still goes there", at() == TOP + "/pins/left", at())
+    msg("go", path=TOP + "/pins")
+    pause(0.6)
+    drag_to((400, 164), (100, 75))
+    check("a file dropped on a place still asks", [e["entry"] for e in state()["menu"] or []] == ["drop:move", "drop:copy", "drop:"], state()["menu"])
+    keys.tap("esc")
+    pause(0.3)
+    drag_to((400, 164), (100, 93))
+    check("and one between places is not added", side() == [left] + usual, side())
+    keys.tap("esc")
+    pause(0.3)
+    keys.move(100, 75)
+    keys.button(RIGHT, 1)
+    keys.button(RIGHT, 0)
+    pause(0.5)
+    shot("pin-menu")
+    msg("choose", entry="place_off:" + left)
+    pause(0.5)
+    check("a right click removes it", side() == usual and there("pins/left"), side())
+    msg("select", paths=[TOP + "/pins/right"])
+    msg("do", action="pin")
+    pause(0.4)
+    check("the menu adds one after the other folders", side() == usual[:4] + [right] + usual[4:], side())
+    msg("do", action="pin")
+    pause(0.4)
+    check("and removes it", side() == usual, side())
+    msg("go", path=TOP)
+    shutil.rmtree(TOP + "/pins")
+    pause(0.6)
+
     # New files, copies, doing again, permissions and the trash
     os.makedirs(HOME + "/Templates")
     with open(HOME + "/Templates/letter.txt", "w") as f:

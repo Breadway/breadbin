@@ -49,6 +49,7 @@ mod face;
 mod looking;
 mod naming;
 mod past;
+mod pins;
 pub mod preview;
 mod rights;
 mod sides;
@@ -664,6 +665,8 @@ fn connect(window: &Files) {
         done
     });
     act.on_turn_right(|n| with(|app| app.turn_right(n as usize)));
+    act.on_move_place(|n, gap| with(|app| app.move_place(n as usize, gap as usize)));
+    act.on_place_menu(|n, x, y| with(|app| app.place_menu(n as usize, x, y)));
     act.on_undo_one(|id| with(|app| app.undo_one(id as u64)));
     act.on_hide_history(|| with(App::hide_history));
     act.on_name_on(|| with(App::name_on));
@@ -895,6 +898,8 @@ impl App {
             }
         };
         let mut all = Vec::new();
+        // Which one of the config file it is for.
+        let item_now = std::cell::Cell::new(0);
         let mut add = |title: String, icon: &str, path: &Path| {
             let here = matches!(&self.at, Location::Folder(at) if at == path);
             all.push(Place {
@@ -903,13 +908,15 @@ impl App {
                 path: path.to_string_lossy().as_ref().into(),
                 here,
                 eject: SharedString::new(),
+                item: item_now.get(),
             });
         };
         let last = |p: &Path| {
             let name = p.file_name().unwrap_or(p.as_os_str());
             name.to_string_lossy().into_owned()
         };
-        for item in &self.config.sidebar.items {
+        for (n, item) in self.config.sidebar.items.iter().enumerate() {
+            item_now.set(n as i32);
             match item.as_str() {
                 "home" => add("Home".into(), "folder", &self.home),
                 "trash" if self.pick.is_some() => {}
@@ -954,7 +961,16 @@ impl App {
         }
         let here = all.iter().position(|p| p.here);
         self.window.set_here(here.map_or(-1, |n| n as i32));
-        self.window.set_places(list(all));
+        let old = self.window.get_places();
+        if old.row_count() != all.len() {
+            return self.window.set_places(list(all));
+        }
+        // Made anew, they would forget that the mouse is pressed on them.
+        for (n, place) in all.into_iter().enumerate() {
+            if old.row_data(n).as_ref() != Some(&place) {
+                old.set_row_data(n, place);
+            }
+        }
     }
 
     /// A watched folder changed.
@@ -1541,7 +1557,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights() })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.
@@ -1699,6 +1715,8 @@ impl App {
                 let all = paths("paths")?.into_iter().map(|p| (p, mode));
                 self.queue(Job::Allow(all.collect()));
             }
+            "pin" => self.pin(&paths("paths")?),
+            "unpin" => self.unpin(&paths("paths")?),
             "history" => return Ok(self.history_list()),
             "undo" => {
                 let id = request["id"].as_u64();
@@ -1922,6 +1940,7 @@ impl App {
                 Do::Redo => !some && self.can_redo() > 0,
                 Do::EmptyTrash => false,
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
+                Do::Pin => !self.to_pin().is_empty(),
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
                 _ => true,
@@ -1936,6 +1955,9 @@ impl App {
                 let (id, icon, mut text) = show::act(*act);
                 if *act == Do::OnlyHere && self.own_name().is_some() {
                     text = "Look like other folders";
+                }
+                if *act == Do::Pin && self.all_pinned() {
+                    text = "Remove from the sidebar";
                 }
                 Choice {
                     icon: icon.into(),
@@ -2015,6 +2037,8 @@ impl App {
                     self.name_file(Some(template));
                 }
             }
+            ("place_tab", path) => self.open_tab(Location::Folder(path.into())),
+            ("place_off", item) => self.drop_item(item),
             ("columns", id) => self.choose_columns(Some(id)),
             ("eject", id) => self.eject(id),
             ("restore", _) => {
@@ -2175,6 +2199,7 @@ impl App {
             Do::Properties => self.properties(),
             Do::Columns => self.choose_columns(None),
             Do::OnlyHere => self.only_here(),
+            Do::Pin => self.turn_pin(),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -2976,14 +3001,28 @@ impl App {
         match moved {
             Moved::Over(x, y) => {
                 self.mouse = (x, y);
+                self.window
+                    .set_pin_at(self.gap_under_mouse().map_or(-1, |n| n as i32));
                 point(WindowEvent::PointerMoved {
                     position: LogicalPosition::new(x, y),
                 });
             }
-            Moved::Left => point(WindowEvent::PointerExited),
-            Moved::Ended => self.dragged.clear(),
+            Moved::Left => {
+                self.window.set_pin_at(-1);
+                point(WindowEvent::PointerExited);
+            }
+            Moved::Ended => {
+                self.window.set_pin_at(-1);
+                self.dragged.clear();
+            }
             Moved::Dropped(uris) => {
                 let from: Vec<_> = uris.lines().filter_map(names::from_uri).collect();
+                self.window.set_pin_at(-1);
+                if let Some(gap) = self.gap_under_mouse().filter(|_| from == self.dragged) {
+                    self.dragged.clear();
+                    point(WindowEvent::PointerExited);
+                    return self.pin_at(&from, gap);
+                }
                 // Between files nothing says which side it is, but the place does.
                 let right = self.other.is_some() && self.mouse.0 >= self.window.get_b_from();
                 if self.over.2 != right {
@@ -3365,7 +3404,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 39] = [
+const ALL: [Do; 40] = [
+    Do::Pin,
     Do::Redo,
     Do::NewFile,
     Do::Duplicate,
