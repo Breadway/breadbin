@@ -21,4 +21,4 @@ pub mod undo;
 
 pub use transfer::{Answer, Clash, Kind, Outcome, Problem, Progress, Trouble, Watcher, transfer};
 pub use trash::{Item, Trash};
-pub use undo::{Step, make_folder, rename, undo};
+pub use undo::{Step, allow, make_file, make_folder, make_from, rename, reverse, undo};

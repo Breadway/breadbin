@@ -42,6 +42,12 @@ export struct Past {
     why: string,
 }
 
+// A permission, which can be on for only some of the files.
+export struct Right {
+    on: bool,
+    mixed: bool,
+}
+
 // One that is not there any more, and where it was.
 export struct Gone {
     row: Row,
@@ -87,6 +93,7 @@ export global Act {
     // Names for many: something was written, give them, or do not.
     callback name-on;
     callback undo-one(int);
+    callback turn-right(int);
     callback hide-history;
     callback give-names;
     callback stop-naming;
@@ -444,6 +451,7 @@ component Question inherits Rectangle {
     in property <int> stem;
     in property <bool> many;
     in property <[Choice]> choices;
+    in property <[Right]> rights;
     in-out property <bool> all;
     in-out property <string> written;
     in property <float> shown;
@@ -487,6 +495,23 @@ component Question inherits Rectangle {
                 edited(text) => { root.written = text; }
                 accepted(text) => { Act.answer(root.choices[0].id, text, root.all); }
                 cancelled => { Act.answer("", "", false); }
+            }
+            if root.rights.length == 9: VerticalLayout {
+                spacing: Theme.space-tight;
+                for who[row] in ["Owner", "Group", "Others"]: HorizontalLayout {
+                    spacing: Theme.space-tight;
+                    Words { text: who; width: 70px; color: Theme.mute; }
+                    for what[column] in ["Read", "Write", "Run"]: Button {
+                        property <Right> right: root.rights[row * 3 + column];
+                        horizontal-stretch: 1;
+                        icon: right.mixed ? "pip" : right.on ? "check" : "box";
+                        text: what;
+                        label: who + ": " + what + (right.mixed ? ", for some" : right.on ? ", on" : ", off");
+                        still: root.still;
+                        opacity: right.on || right.mixed ? 1 : 0.6;
+                        clicked => { Act.turn-right(row * 3 + column); }
+                    }
+                }
             }
             if root.many: HorizontalLayout {
                 spacing: Theme.space-large;
@@ -1413,6 +1438,8 @@ export component Files inherits Window {
     in property <string> ask-name;
     in property <int> ask-stem;
     in property <bool> ask-many;
+    // Read, write and run, for the owner, the group and others. Or none.
+    in property <[Right]> ask-rights;
     in property <[Choice]> ask-choices;
     in-out property <string> ask-written;
     in-out property <bool> ask-all;
@@ -1725,7 +1752,7 @@ export component Files inherits Window {
         shown: root.ask-shown;
         title: root.ask-title; text: root.ask-text;
         field: root.ask-field; name: root.ask-name; stem: root.ask-stem;
-        many: root.ask-many; choices: root.ask-choices;
+        many: root.ask-many; choices: root.ask-choices; rights: root.ask-rights;
         written <=> root.ask-written; all <=> root.ask-all;
     }
     if !asking && ask-shown > 0: Question {
@@ -1733,7 +1760,7 @@ export component Files inherits Window {
         shown: root.ask-shown;
         title: root.ask-title; text: root.ask-text;
         field: root.ask-field; name: root.ask-written;
-        many: root.ask-many; choices: root.ask-choices;
+        many: root.ask-many; choices: root.ask-choices; rights: root.ask-rights;
         written <=> root.ask-written; all <=> root.ask-all;
     }
 
