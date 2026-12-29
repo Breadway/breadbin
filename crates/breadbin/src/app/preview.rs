@@ -185,6 +185,10 @@ fn undo(app: &mut App) {
     app.act(Do::Undo);
 }
 
+fn next_hint(app: &mut App) {
+    app.path_key(&SharedString::from(Key::DownArrow));
+}
+
 fn close_menu(app: &mut App) {
     app.window.set_menu_open(false);
 }
@@ -369,8 +373,25 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
-        "The path can be written",
-        &[Run(|a| a.act(Do::Path)), Wait(1100), Escape, Wait(500)],
+        "Folders that fit are listed while the path is written",
+        &[
+            Run(|a| {
+                a.act(Do::Path);
+                a.window.set_typing("".into());
+                a.complete("");
+            }),
+            Wait(1200),
+            Run(next_hint),
+            Wait(400),
+            Run(next_hint),
+            Wait(400),
+            Run(next_hint),
+            Wait(700),
+            Type('R'),
+            Wait(900),
+            Escape,
+            Wait(500),
+        ],
     ),
     (
         "A file that is cut fades",

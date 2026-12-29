@@ -18,7 +18,7 @@ from smoke import CTRL, LEFT, RIGHT, SHIFT, ask, check, shot, until, windows
 
 KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
 KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
-KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "home": 102}
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "tab": 15, "/": 53, "home": 102}
 smoke.KEYS = KEYS
 TOP = HOME + "/files"
 CONFIG = HOME + "/.config/breadbin/config.toml"
@@ -127,6 +127,71 @@ def control(keys, app):
     keys.tap("w", CTRL)
     pause(0.6)
     check("Ctrl+W closes them", state()["tabs"] == 1 and app.poll() is None, state())
+
+    # Writing a path
+    os.makedirs(TOP + "/inside/deep")
+    os.makedirs(TOP + "/.hid")
+    msg("go", path=TOP)
+    pause(0.6)
+    typing = lambda: state()["typing"]
+
+    def write_path(text):
+        keys.tap("l", CTRL)
+        pause(0.4)
+        for c in text:
+            keys.tap(c)
+        pause(0.4)
+
+    write_path("in")
+    check("folders that fit are listed", typing() == {"text": "in", "folders": ["inner", "inside"], "chosen": None}, typing())
+    shot("path")
+    keys.tap("tab")
+    pause(0.3)
+    check("Tab chooses if there is nothing to complete", typing()["chosen"] == 0 and typing()["text"] == "in", typing())
+    keys.tap("down")
+    pause(0.3)
+    check("the arrows choose", typing()["chosen"] == 1, typing())
+    keys.tap("tab")
+    pause(0.4)
+    check("Tab goes on into it", typing() == {"text": "inside/", "folders": ["deep"], "chosen": None}, typing())
+    keys.tap("d")
+    pause(0.3)
+    check("and more can be written after it", typing()["text"] == "inside/d", typing())
+    keys.tap("tab")
+    keys.tap("\n")
+    pause(0.6)
+    check("Enter goes there", at() == TOP + "/inside/deep" and typing() is None, state())
+    msg("go", path=TOP)
+    pause(0.6)
+    write_path("ins")
+    # Before anything can have been looked up.
+    keys.tap("i")
+    keys.tap("tab")
+    pause(0.4)
+    check("Tab waits for what is looked up", typing()["text"] == "inside/", typing())
+    keys.tap("esc")
+    pause(0.3)
+    check("Escape closes the list first", typing() is not None and typing()["folders"] == [], typing())
+    keys.tap("esc")
+    pause(0.3)
+    check("and then the field", typing() is None and at() == TOP, state())
+    write_path(".")
+    check("a dot shows hidden ones", typing()["folders"] == [".hid"], typing())
+    keys.tap("esc")
+    keys.tap("esc")
+    pause(0.3)
+    write_path("in")
+    keys.click(500, 50 + 32 + 16)
+    pause(0.4)
+    check("a click goes on into one", typing() is not None and typing()["text"] == "inside/", typing())
+    keys.tap("down")
+    keys.tap("\n")
+    pause(0.6)
+    check("and the keys still work", at() == TOP + "/inside/deep", state())
+    msg("go", path=TOP)
+    os.removedirs(TOP + "/inside/deep")
+    os.rmdir(TOP + "/.hid")
+    pause(0.6)
 
     # Searching below
     msg("go", path=TOP)

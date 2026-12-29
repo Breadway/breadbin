@@ -96,7 +96,11 @@ export component Field inherits Rectangle {
     callback edited(string);
     callback accepted(string);
     callback cancelled;
+    // Whether someone else has used this key.
+    callback control(string) -> bool;
+    callback left;
     public function take-focus() { input.focus(); }
+    public function to-end() { input.set-selection-offsets(10000, 10000); }
     // Select the first part of the text, counted in bytes.
     public function select(end: int) { input.set-selection-offsets(0, end); }
     height: Theme.size-button;
@@ -119,7 +123,9 @@ export component Field inherits Rectangle {
         selection-foreground-color: Theme.on;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.left(); } }
         key-pressed(event) => {
+            if (root.control(event.text)) { return accept; }
             if (event.text == Key.Escape) {
                 root.cancelled();
                 return accept;

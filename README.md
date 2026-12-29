@@ -85,6 +85,13 @@ sort = { by = "modified", descending = true }
 A menu entry can have `tell = "word"` in place of `run`. breadd then gets the
 event `bread.bin.action.word` with the `paths`, for a Lua module to act on.
 
+### Writing a path
+
+`Ctrl+L`, or a click on the path, lets you write where to go. Folders that fit
+are listed meanwhile. Tab completes, the up and down arrows choose, Enter goes
+there, and Escape closes the list and then the field. `~` is the home folder,
+and hidden folders show after a dot.
+
 ### Scripts
 
 `breadbin msg` asks the newest open window, or `--window PID`, in JSON:
