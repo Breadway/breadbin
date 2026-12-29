@@ -45,9 +45,12 @@ use crate::{
 };
 
 mod complete;
+mod face;
 mod looking;
 mod naming;
 pub mod preview;
+
+use face::Face;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -647,6 +650,14 @@ fn connect(window: &Files) {
 }
 
 impl App {
+    /// The side of the window that is being used.
+    fn face(&self) -> Face<'_> {
+        Face {
+            window: &self.window,
+            right: self.window.get_on_right(),
+        }
+    }
+
     // Settings
 
     fn read_config(&mut self) {
@@ -732,8 +743,8 @@ impl App {
         w.set_sidebar(side(here.sidebar.place).into());
         w.set_sidebar_width(here.sidebar.width as f32);
         let grid = here.view == View::Grid;
-        let turned = w.get_grid() != grid;
-        w.set_grid(grid);
+        let turned = self.face().get_grid() != grid;
+        self.face().set_grid(grid);
         let moves = w.global::<Motion>();
         moves.set_own(here.motion.map_or(-1.0, look::pace));
         moves.set_own_bounces(here.motion == Some(config::Motion::Bouncy));
@@ -760,8 +771,8 @@ impl App {
                 .into(),
             }
         });
-        w.set_columns(list(columns.collect()));
-        w.set_fixed(fixed);
+        self.face().set_columns(list(columns.collect()));
+        self.face().set_fixed(fixed);
         self.fill_places();
         self.fill_tools();
     }
@@ -770,16 +781,16 @@ impl App {
     /// right with 1, from the left with -1, or from below with 0.
     fn come_in(&self, side: f32) {
         self.set_side(side);
-        self.window.set_entering(true);
+        self.face().set_entering(true);
         // It only moves from there if it was asked for there.
-        self.window.get_entered();
-        self.window.set_entering(false);
+        self.face().get_entered();
+        self.face().set_entering(false);
     }
 
     fn set_side(&self, side: f32) {
-        self.window.set_enter_x(side * 90.0);
+        self.face().set_enter_x(side * 90.0);
         let below = if side == 0.0 { 48.0 } else { 0.0 };
-        self.window.set_enter_y(below);
+        self.face().set_enter_y(below);
     }
 
     fn fill_tools(&self) {
@@ -937,7 +948,7 @@ impl App {
             self.window.set_writing(false);
             self.window.set_finding(false);
             self.window.set_found("".into());
-            self.window.invoke_to_top();
+            self.face().invoke_to_top();
             self.fresh = Some(side);
         }
         let (title, path) = match &self.at {
@@ -1134,13 +1145,13 @@ impl App {
         self.rows.set_vec(rows);
         if slides {
             // Not for what was only left out by a search.
-            self.window
+            self.face()
                 .set_glows(self.find.is_empty() && !old.is_empty());
-            self.window.set_sliding(true);
+            self.face().set_sliding(true);
             // As in `come_in`.
-            self.window.get_settled();
-            self.window.get_glow();
-            self.window.set_sliding(false);
+            self.face().get_settled();
+            self.face().get_glow();
+            self.face().set_sliding(false);
         }
         self.marked = self.lit();
         self.tell();
@@ -1155,13 +1166,13 @@ impl App {
             let path = old.get(g.index as usize);
             path.is_some_and(|p| !there.contains(p.as_path()))
         });
-        self.window.set_gone(list(gone));
+        self.face().set_gone(list(gone));
     }
 
     /// The rows that can be seen, as they were last drawn.
     fn in_view(&self) -> Vec<Gone> {
-        let first = self.window.get_first().max(0);
-        let rows = (first..first + self.window.get_seen()).map_while(|index| {
+        let first = self.face().get_first().max(0);
+        let rows = (first..first + self.face().get_seen()).map_while(|index| {
             let row = self.rows.row_data(index as usize)?;
             Some(Gone { row, index })
         });
@@ -1170,15 +1181,14 @@ impl App {
 
     /// Let the files that are shown now go, to make way for another folder.
     fn go_out(&self, side: f32) {
-        let w = &self.window;
-        w.set_gone(ModelRc::default());
-        w.set_before(list(self.in_view()));
-        w.invoke_remember();
+        self.face().set_gone(ModelRc::default());
+        self.face().set_before(list(self.in_view()));
+        self.face().invoke_remember();
         self.set_side(side);
-        w.set_leaving(true);
+        self.face().set_leaving(true);
         // As in `come_in`.
-        w.get_stays();
-        w.set_leaving(false);
+        self.face().get_stays();
+        self.face().set_leaving(false);
     }
 
     fn picture_of(&self, shown: &Shown) -> Option<slint::Image> {
@@ -1254,7 +1264,8 @@ impl App {
 
     fn tell(&self) {
         let w = &self.window;
-        w.set_current(self.current.map_or(-1, |n| n as i32));
+        self.face()
+            .set_current(self.current.map_or(-1, |n| n as i32));
         w.set_ready(self.is_ready());
         let empty = match (&self.at, self.find.is_empty()) {
             (Location::Found(..), _) if self.reading => "Searching\u{2026}",
@@ -1267,7 +1278,7 @@ impl App {
             _ if !self.all.is_empty() => "Everything in here is hidden.",
             _ => "This folder is empty.",
         };
-        w.set_empty(empty.into());
+        self.face().set_empty(empty.into());
         let count = |n: usize| match n {
             1 => "1 item".to_owned(),
             n => format!("{n} items"),
@@ -1651,7 +1662,7 @@ impl App {
         };
         if !self.seen.is_empty() {
             self.pick(to, false, range);
-            self.window.invoke_reveal(to as i32);
+            self.face().invoke_reveal(to as i32);
         }
     }
 
@@ -1687,14 +1698,14 @@ impl App {
             return true;
         }
         let is = |key: Key| text == char::from(key).to_string();
-        let grid = self.window.get_grid();
+        let grid = self.face().get_grid();
         let looking = self.window.get_peek_open();
         let across = if grid {
-            self.window.get_across() as isize
+            self.face().get_across() as isize
         } else {
             1
         };
-        let page = self.window.get_page() as isize * across;
+        let page = self.face().get_page() as isize * across;
         if ctrl || alt {
             return false;
         }
@@ -1743,7 +1754,7 @@ impl App {
         };
         if let Some(at) = self.seen.iter().position(starts) {
             self.pick(at, false, false);
-            self.window.invoke_reveal(at as i32);
+            self.face().invoke_reveal(at as i32);
         }
         true
     }
@@ -2417,7 +2428,7 @@ impl App {
 
     /// Another width while dragging, or below 0 once it is let go.
     fn widen(&mut self, id: &str, width: f32) {
-        let columns = self.window.get_columns();
+        let columns = self.face().get_columns();
         let at = columns.iter().position(|c| c.id == id);
         let Some((at, mut column)) = at.and_then(|at| Some((at, columns.row_data(at)?))) else {
             return;
@@ -2427,8 +2438,8 @@ impl App {
             return self.keep(&["widths", id], width);
         }
         let width = width.clamp(50.0, 600.0);
-        self.window
-            .set_fixed(self.window.get_fixed() + width - column.width);
+        self.face()
+            .set_fixed(self.face().get_fixed() + width - column.width);
         column.width = width;
         columns.set_row_data(at, column);
     }

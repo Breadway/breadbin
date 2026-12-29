@@ -1166,6 +1166,34 @@ export component Files inherits Window {
     public function remember() { files.remember(); }
     public function reveal(index: int) { files.reveal(index); }
     public function to-top() { files.to-top(); }
+    // The same for the files on the right, if there are two sides.
+    in property <bool> split;
+    in property <bool> on-right;
+    in property <[Column]> b-columns;
+    in property <length> b-fixed;
+    in property <[Row]> b-rows;
+    in property <bool> b-grid;
+    in property <string> b-empty;
+    in property <int> b-current: -1;
+    in property <[Gone]> b-before;
+    in property <bool> b-leaving;
+    in property <bool> b-glows;
+    in property <bool> b-entering;
+    in property <length> b-enter-x;
+    in property <length> b-enter-y;
+    in property <bool> b-sliding;
+    in property <[Gone]> b-gone;
+    out property <float> b-stays: other.stays;
+    out property <float> b-glow: other.glow;
+    out property <float> b-entered: other.entered;
+    out property <float> b-settled: other.settled;
+    out property <int> b-first: other.first;
+    out property <int> b-seen: other.seen;
+    out property <int> b-across: other.across;
+    out property <int> b-page: other.page;
+    public function b-remember() { other.remember(); }
+    public function b-reveal(index: int) { other.reveal(index); }
+    public function b-to-top() { other.to-top(); }
     out property <float> menu-shown: menu-open ? 1 : 0;
     animate menu-shown { duration: menu-open ? Motion.move : Motion.fade; easing: Curve.usual; }
     out property <float> ask-shown: asking ? 1 : 0;
@@ -1340,27 +1368,56 @@ export component Files inherits Window {
                             }
                         }
                     }
-                    files := Pane {
+                    Rectangle {
                         vertical-stretch: 1;
-                        columns: root.columns;
-                        fixed: root.fixed;
-                        rows: root.rows;
-                        grid: root.grid;
-                        waiting: root.waiting;
-                        single: root.single;
-                        icon-size: root.icon-size;
-                        row-height: root.row-height;
-                        empty: root.empty;
-                        current: root.current;
-                        before: root.before;
-                        leaving: root.leaving;
-                        glows: root.glows;
-                        entering: root.entering;
-                        enter-x: root.enter-x;
-                        enter-y: root.enter-y;
-                        sliding: root.sliding;
-                        gone: root.gone;
-                        take-keys => { keys.focus(); }
+                        files := Pane {
+                            x: 0;
+                            width: root.split ? (parent.width - 1px) / 2 : parent.width;
+                            columns: root.columns;
+                            fixed: root.fixed;
+                            rows: root.rows;
+                            grid: root.grid;
+                            waiting: root.waiting;
+                            single: root.single;
+                            icon-size: root.icon-size;
+                            row-height: root.row-height;
+                            empty: root.empty;
+                            current: root.current;
+                            before: root.before;
+                            leaving: root.leaving;
+                            glows: root.glows;
+                            entering: root.entering;
+                            enter-x: root.enter-x;
+                            enter-y: root.enter-y;
+                            sliding: root.sliding;
+                            gone: root.gone;
+                            take-keys => { keys.focus(); }
+                        }
+                        other := Pane {
+                            x: parent.width - self.width;
+                            visible: root.split;
+                            width: (parent.width - 1px) / 2;
+                            columns: root.b-columns;
+                            fixed: root.b-fixed;
+                            rows: root.b-rows;
+                            grid: root.b-grid;
+                            waiting: root.waiting;
+                            single: root.single;
+                            icon-size: root.icon-size;
+                            row-height: root.row-height;
+                            empty: root.b-empty;
+                            current: root.b-current;
+                            before: root.b-before;
+                            leaving: root.b-leaving;
+                            glows: root.b-glows;
+                            entering: root.b-entering;
+                            enter-x: root.b-enter-x;
+                            enter-y: root.b-enter-y;
+                            sliding: root.b-sliding;
+                            gone: root.b-gone;
+                            take-keys => { keys.focus(); }
+                        }
+                        if root.split: Rectangle { width: 1px; background: Theme.line-rest; }
                     }
                 }
                 if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }
