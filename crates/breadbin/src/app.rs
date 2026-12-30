@@ -45,9 +45,13 @@ use crate::{
 };
 
 mod complete;
+mod face;
 mod looking;
 mod naming;
 pub mod preview;
+mod sides;
+
+use face::Face;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -111,6 +115,10 @@ enum Asked {
 struct App {
     window: Files,
     rows: Rc<VecModel<Row>>,
+    /// The folder on the other side, if there are two.
+    other: Option<sides::Half>,
+    /// The other side is being worked on for a moment, and not the used one.
+    aside: bool,
     home: PathBuf,
     config: Config,
     config_text: String,
@@ -173,7 +181,7 @@ struct App {
     /// What is being dragged from here.
     dragged: Vec<PathBuf>,
     /// The folder under it, by its row or path, and where the mouse is.
-    over: (Option<usize>, String),
+    over: (Option<usize>, String, bool),
     mouse: (f32, f32),
     thumbs: Thumbs,
     /// Small pictures of what is in this folder, and when it had changed.
@@ -210,8 +218,21 @@ fn as_image(made: &image::RgbaImage) -> slint::Image {
     slint::Image::from_rgba8(pixels)
 }
 
+/// How often a folder has been read, on any side.
+static TURNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Steps to the first or last file, however many there are.
 const FAR: isize = isize::MAX / 2;
+
+/// Whether they look the same. Lists are only equal if they are the same one.
+fn is_same(a: &Row, b: &Row) -> bool {
+    a.cells.iter().eq(b.cells.iter())
+        && *a
+            == Row {
+                cells: a.cells.clone(),
+                ..b.clone()
+            }
+}
 
 /// Letters typed after each other are one name.
 fn is_soon(last: std::time::Instant) -> bool {
@@ -371,6 +392,8 @@ pub fn run(
     let mut app = App {
         window: window.clone_strong(),
         rows,
+        other: None,
+        aside: false,
         placed: Vec::new(),
         config: Config::default(),
         config_text: String::new(),
@@ -417,7 +440,7 @@ pub fn run(
         drags: None,
         tries: 0,
         dragged: Vec::new(),
-        over: (None, String::new()),
+        over: (None, String::new(), false),
         mouse: (0.0, 0.0),
         disks: Vec::new(),
         touching: false,
@@ -425,7 +448,11 @@ pub fn run(
         dropped: None,
         thumbs: Thumbs::new(|path, made| {
             // Made into a picture for the window there, since that is not shared.
-            later(move |app| app.pictured(path, made));
+            later(move |app| {
+                let twice = made.clone().filter(|_| app.other.is_some());
+                app.on_other(|app| app.pictured(path.clone(), twice));
+                app.pictured(path, made);
+            });
         }),
         pictures: HashMap::new(),
         programs: std::sync::Arc::default(),
@@ -573,12 +600,22 @@ fn connect(window: &Files) {
             app.menu(index, x, y);
         });
     });
-    act.on_need(|index| with(|app| app.need(index)));
-    act.on_drag(|index| with(|app| app.drag(index)));
-    act.on_over(|row, path| {
+    act.on_use_side(|right| with(|app| app.use_side(right)));
+    act.on_need(|index, right| {
         with(|app| {
-            let row = usize::try_from(row).ok();
-            app.over = (row, path.into());
+            app.on_side(right, |app| app.need(index));
+        })
+    });
+    act.on_drag(|index| with(|app| app.drag(index)));
+    act.on_over(|row, path, right, there| {
+        with(|app| {
+            let one = (usize::try_from(row).ok(), path.into(), right);
+            // Another one may already be known when this one is left.
+            if there {
+                app.over = one;
+            } else if app.over == one {
+                app.over = (None, String::new(), right);
+            }
         });
     });
     act.on_menu(|index, x, y| with(|app| app.menu(index, x, y)));
@@ -647,6 +684,14 @@ fn connect(window: &Files) {
 }
 
 impl App {
+    /// The side of the window that is being used.
+    fn face(&self) -> Face<'_> {
+        Face {
+            window: &self.window,
+            right: self.window.get_on_right(),
+        }
+    }
+
     // Settings
 
     fn read_config(&mut self) {
@@ -710,11 +755,11 @@ impl App {
         match saved {
             Ok(()) => {
                 self.read_config();
-                self.dress();
+                self.on_both(Self::dress);
             }
             Err(why) => self.config_problem = format!("config.toml: {why}"),
         }
-        self.fill();
+        self.on_both(Self::fill);
     }
 
     /// Everything that comes from the settings.
@@ -732,8 +777,8 @@ impl App {
         w.set_sidebar(side(here.sidebar.place).into());
         w.set_sidebar_width(here.sidebar.width as f32);
         let grid = here.view == View::Grid;
-        let turned = w.get_grid() != grid;
-        w.set_grid(grid);
+        let turned = self.face().get_grid() != grid;
+        self.face().set_grid(grid);
         let moves = w.global::<Motion>();
         moves.set_own(here.motion.map_or(-1.0, look::pace));
         moves.set_own_bounces(here.motion == Some(config::Motion::Bouncy));
@@ -760,26 +805,28 @@ impl App {
                 .into(),
             }
         });
-        w.set_columns(list(columns.collect()));
-        w.set_fixed(fixed);
-        self.fill_places();
-        self.fill_tools();
+        self.face().set_columns(list(columns.collect()));
+        self.face().set_fixed(fixed);
+        if !self.aside {
+            self.fill_places();
+            self.fill_tools();
+        }
     }
 
     /// Let the files that are shown now come in, in place of others: from the
     /// right with 1, from the left with -1, or from below with 0.
     fn come_in(&self, side: f32) {
         self.set_side(side);
-        self.window.set_entering(true);
+        self.face().set_entering(true);
         // It only moves from there if it was asked for there.
-        self.window.get_entered();
-        self.window.set_entering(false);
+        self.face().get_entered();
+        self.face().set_entering(false);
     }
 
     fn set_side(&self, side: f32) {
-        self.window.set_enter_x(side * 90.0);
+        self.face().set_enter_x(side * 90.0);
         let below = if side == 0.0 { 48.0 } else { 0.0 };
-        self.window.set_enter_y(below);
+        self.face().set_enter_y(below);
     }
 
     fn fill_tools(&self) {
@@ -898,12 +945,12 @@ impl App {
         let text = config_path().and_then(|p| fs::read_to_string(p).ok());
         if text.unwrap_or_default() != self.config_text {
             self.read_config();
-            self.dress();
+            self.on_both(Self::dress);
         }
         if !self.knead {
             look::from_wallpaper(&self.window);
         }
-        self.read();
+        self.on_both(Self::read);
     }
 
     // Folders
@@ -930,16 +977,35 @@ impl App {
             self.current = None;
             self.find.clear();
             self.problem.clear();
-            self.said.clear();
+            if !self.aside {
+                self.said.clear();
+            }
             self.all.clear();
-            self.thumbs.forget();
+            if self.other.is_none() {
+                self.thumbs.forget();
+            }
             self.pictures.clear();
-            self.window.set_writing(false);
-            self.window.set_finding(false);
-            self.window.set_found("".into());
-            self.window.invoke_to_top();
+            if !self.aside {
+                self.window.set_writing(false);
+                self.window.set_finding(false);
+                self.window.set_found("".into());
+            }
+            self.face().invoke_to_top();
             self.fresh = Some(side);
         }
+        if let (Location::Folder(path), Some(watch)) = (&self.at, &mut self.watch) {
+            watch.follow(self.window.get_on_right(), path, &self.always);
+        }
+        self.show_place();
+        self.dress();
+        self.read();
+        if moved && self.pick.is_none() {
+            talk::tell("opened", self.place());
+        }
+    }
+
+    /// Say where this is.
+    fn show_place(&mut self) {
         let (title, path) = match &self.at {
             Location::Trash => ("Trash".into(), "Trash".into()),
             Location::Found(at, words) => {
@@ -947,27 +1013,24 @@ impl App {
                 (title.into(), at.to_string_lossy())
             }
             Location::Folder(path) => {
-                if let Some(watch) = &mut self.watch {
-                    watch.follow(path, &self.always);
-                }
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 (name.to_string_lossy(), path.to_string_lossy())
             }
         };
+        self.face().set_title_left(title.as_ref().into());
         let title = self.pick.as_ref().map_or(title.as_ref(), |p| &p.title);
-        self.window.set_folder_title(title.into());
-        self.window.set_path(path.as_ref().into());
-        self.dress();
-        self.fill_tabs();
-        self.read();
-        if moved && self.pick.is_none() {
-            talk::tell("opened", self.place());
+        if !self.aside {
+            self.window.set_folder_title(title.into());
+            self.window.set_path(path.as_ref().into());
+            self.fill_places();
+            self.fill_tools();
         }
+        self.fill_tabs();
     }
 
     /// Read the folder away from the window, which may take a while.
     fn read(&mut self) {
-        self.turn += 1;
+        self.turn = TURNS.fetch_add(1, Relaxed) + 1;
         self.reading = true;
         let (turn, at) = (self.turn, self.at.clone());
         let here = self.here();
@@ -1011,6 +1074,9 @@ impl App {
     }
 
     fn arrived(&mut self, turn: u64, found: io::Result<Vec<Shown>>) {
+        if self.other.as_ref().is_some_and(|o| o.turn == turn) {
+            return self.on_other(|app| app.arrived(turn, found));
+        }
         if turn != self.turn {
             return;
         }
@@ -1131,16 +1197,25 @@ impl App {
             }
         });
         let rows: Vec<Row> = rows.collect();
-        self.rows.set_vec(rows);
+        if !slides && self.fresh.is_none() && rows.len() == self.rows.row_count() {
+            // Made anew, they would forget that the mouse is pressed on them.
+            for (n, row) in rows.into_iter().enumerate() {
+                if !self.rows.row_data(n).is_some_and(|old| is_same(&old, &row)) {
+                    self.rows.set_row_data(n, row);
+                }
+            }
+        } else {
+            self.rows.set_vec(rows);
+        }
         if slides {
             // Not for what was only left out by a search.
-            self.window
+            self.face()
                 .set_glows(self.find.is_empty() && !old.is_empty());
-            self.window.set_sliding(true);
+            self.face().set_sliding(true);
             // As in `come_in`.
-            self.window.get_settled();
-            self.window.get_glow();
-            self.window.set_sliding(false);
+            self.face().get_settled();
+            self.face().get_glow();
+            self.face().set_sliding(false);
         }
         self.marked = self.lit();
         self.tell();
@@ -1155,13 +1230,13 @@ impl App {
             let path = old.get(g.index as usize);
             path.is_some_and(|p| !there.contains(p.as_path()))
         });
-        self.window.set_gone(list(gone));
+        self.face().set_gone(list(gone));
     }
 
     /// The rows that can be seen, as they were last drawn.
     fn in_view(&self) -> Vec<Gone> {
-        let first = self.window.get_first().max(0);
-        let rows = (first..first + self.window.get_seen()).map_while(|index| {
+        let first = self.face().get_first().max(0);
+        let rows = (first..first + self.face().get_seen()).map_while(|index| {
             let row = self.rows.row_data(index as usize)?;
             Some(Gone { row, index })
         });
@@ -1170,15 +1245,14 @@ impl App {
 
     /// Let the files that are shown now go, to make way for another folder.
     fn go_out(&self, side: f32) {
-        let w = &self.window;
-        w.set_gone(ModelRc::default());
-        w.set_before(list(self.in_view()));
-        w.invoke_remember();
+        self.face().set_gone(ModelRc::default());
+        self.face().set_before(list(self.in_view()));
+        self.face().invoke_remember();
         self.set_side(side);
-        w.set_leaving(true);
+        self.face().set_leaving(true);
         // As in `come_in`.
-        w.get_stays();
-        w.set_leaving(false);
+        self.face().get_stays();
+        self.face().set_leaving(false);
     }
 
     fn picture_of(&self, shown: &Shown) -> Option<slint::Image> {
@@ -1254,8 +1328,11 @@ impl App {
 
     fn tell(&self) {
         let w = &self.window;
-        w.set_current(self.current.map_or(-1, |n| n as i32));
-        w.set_ready(self.is_ready());
+        self.face()
+            .set_current(self.current.map_or(-1, |n| n as i32));
+        if !self.aside {
+            w.set_ready(self.is_ready());
+        }
         let empty = match (&self.at, self.find.is_empty()) {
             (Location::Found(..), _) if self.reading => "Searching\u{2026}",
             _ if self.reading => "",
@@ -1267,7 +1344,10 @@ impl App {
             _ if !self.all.is_empty() => "Everything in here is hidden.",
             _ => "This folder is empty.",
         };
-        w.set_empty(empty.into());
+        self.face().set_empty(empty.into());
+        if self.aside {
+            return;
+        }
         let count = |n: usize| match n {
             1 => "1 item".to_owned(),
             n => format!("{n} items"),
@@ -1322,6 +1402,9 @@ impl App {
             Location::Found(_, words) => format!("\u{201c}{words}\u{201d}"),
             Location::Trash => "Trash".into(),
         };
+        if self.aside {
+            return;
+        }
         let titles = self.tabs.iter().map(|t| title(t).into());
         self.window
             .set_tabs(list(titles.collect::<Vec<SharedString>>()));
@@ -1403,7 +1486,11 @@ impl App {
     // Scripts
 
     fn place(&self) -> Value {
-        match &self.at {
+        self.place_of(&self.at)
+    }
+
+    fn place_of(&self, at: &Location) -> Value {
+        match at {
             Location::Folder(at) => json!({ "path": at }),
             Location::Found(at, words) => json!({ "path": at, "search": words }),
             Location::Trash => json!({ "trash": true }),
@@ -1436,7 +1523,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "question": question, "undo": self.done.len() })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len() })
     }
 
     /// Answer a script.
@@ -1571,7 +1658,7 @@ impl App {
             "rename" => {
                 let step = rename(&path(text("path")?)?, OsStr::new(text("name")?));
                 self.done.push(vec![step.map_err(|e| work::reason(&e))?]);
-                self.read();
+                self.on_both(Self::read);
             }
             "new_folder" => {
                 let step = make_folder(&path(text("path")?)?);
@@ -1651,7 +1738,7 @@ impl App {
         };
         if !self.seen.is_empty() {
             self.pick(to, false, range);
-            self.window.invoke_reveal(to as i32);
+            self.face().invoke_reveal(to as i32);
         }
     }
 
@@ -1679,6 +1766,7 @@ impl App {
         // A name that is being typed can have a space in it.
         let naming = text == " " && !self.jump.0.is_empty() && self.jump.1.is_some_and(is_soon);
         let act = self.keys.iter().find(|(p, _)| *p == press);
+        let act = act.filter(|(_, act)| *act != Do::OtherSide || self.other.is_some());
         if let Some((_, act)) = act.filter(|_| !naming) {
             let act = *act;
             self.jump.0.clear();
@@ -1687,14 +1775,14 @@ impl App {
             return true;
         }
         let is = |key: Key| text == char::from(key).to_string();
-        let grid = self.window.get_grid();
+        let grid = self.face().get_grid();
         let looking = self.window.get_peek_open();
         let across = if grid {
-            self.window.get_across() as isize
+            self.face().get_across() as isize
         } else {
             1
         };
-        let page = self.window.get_page() as isize * across;
+        let page = self.face().get_page() as isize * across;
         if ctrl || alt {
             return false;
         }
@@ -1743,7 +1831,7 @@ impl App {
         };
         if let Some(at) = self.seen.iter().position(starts) {
             self.pick(at, false, false);
-            self.window.invoke_reveal(at as i32);
+            self.face().invoke_reveal(at as i32);
         }
         true
     }
@@ -1776,6 +1864,7 @@ impl App {
                 Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
                 Do::Rename => some,
                 Do::Look => chosen.len() == 1,
+                Do::CopyAcross | Do::MoveAcross => some && self.other.is_some(),
                 Do::OpenWith => some && chosen.iter().all(|s| !s.entry.folder),
                 Do::Compress => some && matches!(self.at, Location::Folder(_)),
                 Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
@@ -1928,7 +2017,11 @@ impl App {
                     self.go(Location::Folder(up.to_owned()), true);
                 }
             }
-            Do::Refresh => self.read(),
+            Do::Refresh => self.on_both(Self::read),
+            Do::Split => self.split(),
+            Do::OtherSide => self.use_side(!self.window.get_on_right()),
+            Do::CopyAcross => self.send_across(Kind::Copy),
+            Do::MoveAcross => self.send_across(Kind::Move),
             Do::Look => self.look(),
             Do::Open => {
                 self.stop_looking();
@@ -2242,10 +2335,11 @@ impl App {
             return self.fail("Files are still being worked on");
         }
         // Nothing here may keep it busy.
-        if matches!(&self.at, Location::Folder(at) | Location::Found(at, _) if disks::is_in(&disk, at))
-        {
-            self.go(Location::Folder(self.home.clone()), true);
-        }
+        self.on_both(|app| {
+            if matches!(&app.at, Location::Folder(at) | Location::Found(at, _) if disks::is_in(&disk, at)) {
+                app.go(Location::Folder(app.home.clone()), true);
+            }
+        });
         let all = self.disks.clone();
         thread::spawn(move || {
             let done = disks::eject(&disk, &all);
@@ -2371,6 +2465,10 @@ impl App {
     /// Only those rows are touched, or they would be made anew and not fade.
     fn fade_cut(&mut self, cut: Vec<PathBuf>) {
         let old = std::mem::replace(&mut self.cut, cut);
+        self.on_both(|app| app.fade(&old));
+    }
+
+    fn fade(&mut self, old: &[PathBuf]) {
         for (n, i) in self.seen.iter().enumerate() {
             let shown = &self.all[*i];
             if !old.contains(&shown.path) && !self.cut.contains(&shown.path) {
@@ -2412,12 +2510,12 @@ impl App {
         } else {
             self.keep(&["sort", "by"], id.to_owned());
         }
-        self.read();
+        self.on_both(Self::read);
     }
 
     /// Another width while dragging, or below 0 once it is let go.
     fn widen(&mut self, id: &str, width: f32) {
-        let columns = self.window.get_columns();
+        let columns = self.face().get_columns();
         let at = columns.iter().position(|c| c.id == id);
         let Some((at, mut column)) = at.and_then(|at| Some((at, columns.row_data(at)?))) else {
             return;
@@ -2427,8 +2525,8 @@ impl App {
             return self.keep(&["widths", id], width);
         }
         let width = width.clamp(50.0, 600.0);
-        self.window
-            .set_fixed(self.window.get_fixed() + width - column.width);
+        self.face()
+            .set_fixed(self.face().get_fixed() + width - column.width);
         column.width = width;
         columns.set_row_data(at, column);
     }
@@ -2714,7 +2812,13 @@ impl App {
             Moved::Ended => self.dragged.clear(),
             Moved::Dropped(uris) => {
                 let from: Vec<_> = uris.lines().filter_map(names::from_uri).collect();
-                let into = self.under_mouse();
+                // Between files nothing says which side it is, but the place does.
+                let right = self.other.is_some() && self.mouse.0 >= self.window.get_b_from();
+                if self.over.2 != right {
+                    self.over.0 = None;
+                }
+                let mut into = self.at.clone();
+                self.on_side(right, |app| into = app.under_mouse());
                 point(WindowEvent::PointerExited);
                 self.dropped_on(from, into);
             }
@@ -2724,9 +2828,9 @@ impl App {
     /// The folder that something is let go of over.
     fn under_mouse(&self) -> Location {
         match &self.over {
-            (_, path) if path == TRASH => Location::Trash,
-            (_, path) if !path.is_empty() => Location::Folder(path.into()),
-            (Some(row), _) => match self.get(*row) {
+            (_, path, _) if path == TRASH => Location::Trash,
+            (_, path, _) if !path.is_empty() => Location::Folder(path.into()),
+            (Some(row), ..) => match self.get(*row) {
                 Some(shown) if shown.entry.folder && !self.dragged.contains(&shown.path) => {
                     Location::Folder(shown.path.clone())
                 }
@@ -2859,7 +2963,7 @@ impl App {
                 if !undone && !steps.is_empty() {
                     self.done.push(steps);
                 }
-                self.read();
+                self.on_both(Self::read);
                 self.next_job();
                 if let Some(first) = problems.first() {
                     let name = first.path.file_name().unwrap_or(first.path.as_os_str());
@@ -3056,7 +3160,11 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 30] = [
+const ALL: [Do; 34] = [
+    Do::Split,
+    Do::OtherSide,
+    Do::CopyAcross,
+    Do::MoveAcross,
     Do::Look,
     Do::Columns,
     Do::OnlyHere,

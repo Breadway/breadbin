@@ -64,9 +64,12 @@ export global Act {
     callback open(int);
     callback drag(int);
     // This one can be seen, so its picture is wanted.
-    callback need(int);
+    callback need(int, bool);
+    // The right side is used from now on, or the left.
+    callback use-side(bool);
     // The folder that something is dragged over: a row, or a place.
-    callback over(int, string);
+    // Then whether it is on the right, and whether it is there or has left.
+    callback over(int, string, bool, bool);
     // Where the menu goes, and what is under it, or -1.
     callback menu(int, length, length);
     callback menu-at(length, length);
@@ -103,6 +106,7 @@ export global Act {
 }
 
 component Spot inherits TouchArea {
+    in property <bool> right;
     in property <int> index;
     in property <bool> single;
     in property <bool> selected;
@@ -111,7 +115,7 @@ component Spot inherits TouchArea {
     // Pressed on one of many that are selected, which may be a drag of all.
     property <bool> waiting;
     property <bool> gone;
-    changed has-hover => { Act.over(self.has-hover ? root.index : -1, ""); }
+    changed has-hover => { Act.over(root.index, "", root.right, self.has-hover); }
     // A finger scrolls, so what it touches is only chosen when it is lifted.
     property <bool> finger;
     Timer {
@@ -124,6 +128,7 @@ component Spot inherits TouchArea {
     }
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down) {
+            Act.use-side(root.right);
             root.finger = event.touch-finger-id != 0;
         }
         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
@@ -158,6 +163,7 @@ component Spot inherits TouchArea {
 }
 
 component Line inherits Rectangle {
+    in property <bool> right;
     in property <Row> file;
     in property <int> index;
     in property <[Column]> columns;
@@ -178,14 +184,14 @@ component Line inherits Rectangle {
     property <float> strength: file.faint ? 0.55 : 1;
     animate strength { duration: Motion.fade; }
     opacity: root.strength * clamp(root.come, 0, 1);
-    init => { Act.need(root.index); }
-    changed file => { Act.need(root.index); }
+    init => { Act.need(root.index, root.right); }
+    changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
     accessible-item-selected: file.selected;
-    accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
+    accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
+    spot := Spot { right: root.right; index: root.index; single: root.single; selected: root.file.selected; }
     HorizontalLayout {
         x: spot.has-hover ? 5px : 0px;
         animate x { duration: Motion.move; easing: Curve.usual; }
@@ -216,6 +222,7 @@ component Line inherits Rectangle {
 }
 
 component Tile inherits Rectangle {
+    in property <bool> right;
     in property <Row> file;
     in property <int> index;
     in property <length> icon;
@@ -236,14 +243,14 @@ component Tile inherits Rectangle {
     property <float> strength: file.faint ? 0.55 : 1;
     animate strength { duration: Motion.fade; }
     opacity: root.strength * clamp(root.come, 0, 1);
-    init => { Act.need(root.index); }
-    changed file => { Act.need(root.index); }
+    init => { Act.need(root.index, root.right); }
+    changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
     accessible-label: file.name;
     accessible-item-index: index;
     accessible-item-selected: file.selected;
-    accessible-action-default => { Act.open(root.index); }
-    spot := Spot { index: root.index; single: root.single; selected: root.file.selected; }
+    accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
+    spot := Spot { right: root.right; index: root.index; single: root.single; selected: root.file.selected; }
     Glyph {
         x: (parent.width - self.width) / 2;
         y: Theme.space-large;
@@ -405,7 +412,7 @@ component Sidebar inherits Rectangle {
             press := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Act.go(place.path); }
-                changed has-hover => { Act.over(-1, self.has-hover ? place.path : ""); }
+                changed has-hover => { Act.over(-1, place.path, false, self.has-hover); }
             }
             if place.eject != "": Button {
                 x: parent.width - self.width;
@@ -872,27 +879,25 @@ component Menu inherits Rectangle {
     }
 }
 
-export component Files inherits Window {
-    in property <string> folder-title: "Files";
-    in property <string> path;
+// The files of one folder, as a list or a grid.
+component Pane inherits Rectangle {
     in property <[Column]> columns;
     in property <length> fixed;
     in property <[Row]> rows;
-    in property <[Place]> places;
-    in property <int> here: -1;
-    in property <[Choice]> left;
-    in property <[Choice]> right;
-    in property <string> toolbar: "top";
-    in property <string> sidebar: "left";
-    in property <length> sidebar-width: 200px;
-    in property <[string]> tabs;
-    in property <int> tab;
     in property <bool> grid;
-    // Until the window has been drawn once, or for a moment at most.
-    in-out property <bool> waiting: true;
-    out property <float> up: waiting ? 0 : 1;
-    animate up { duration: Motion.enter * 1.4; easing: ease-out; }
-    Timer { interval: 150ms; running: root.waiting; triggered => { root.waiting = false; } }
+    in property <bool> waiting;
+    in property <bool> single;
+    in property <length> icon-size;
+    in property <length> row-height;
+    in property <string> empty;
+    // With two sides, each says what it shows, and one of them is used.
+    in property <string> title;
+    in property <bool> right;
+    in property <bool> two;
+    in property <bool> used: true;
+    property <float> bright: used ? 1 : 0;
+    animate bright { duration: Motion.move; easing: ease-out; }
+    callback take-keys;
 
     // The one with the keys, or -1.
     in property <int> current: -1;
@@ -943,6 +948,305 @@ export component Files inherits Window {
     pure function cross(index: int) -> length {
         return mod(index, across) * (tiles.width / across);
     }
+
+    out property <int> across: max(1, floor(main.width / tile-width));
+    out property <int> page: max(1, floor(main.height / (grid ? tile-height : row-height)));
+    property <length> tile-width: max(110px, icon-size + 46px);
+    property <length> tile-height: icon-size + 3 * Theme.space-large + 20px;
+
+    // Scroll as little as needed to have this one in view.
+    property <bool> gliding;
+    public function reveal(index: int) {
+        gliding = true;
+        if (grid) {
+            tiles.content-y = fitted(floor(index / across) * tile-height, tile-height, tiles.content-y, tiles.visible-height);
+        } else {
+            lines.content-y = fitted(index * row-height, row-height, lines.content-y, lines.visible-height);
+        }
+        gliding = false;
+    }
+    pure function fitted(top: length, tall: length, now: length, room: length) -> length {
+        return top + now < 0px ? -top : top + tall + now > room ? room - top - tall : now;
+    }
+    public function to-top() { tiles.content-y = 0; lines.content-y = 0; }
+
+    VerticalLayout {
+        Rectangle {
+            height: root.two ? 28px : 0px;
+            animate height { duration: Motion.move; easing: ease-out; }
+            clip: true;
+            Rectangle {
+                x: Theme.space-base;
+                y: 0;
+                width: parent.width - 2 * Theme.space-base;
+                height: 24px;
+                border-radius: Theme.radius-tile;
+                background: Theme.raise2;
+                opacity: root.bright;
+            }
+            Words {
+                x: Theme.space-base + Theme.space-large;
+                y: 0;
+                width: parent.width - 2 * self.x;
+                height: 24px;
+                text: root.title;
+                color: root.used ? Theme.fg : Theme.mute;
+                animate color { duration: Motion.move; }
+                font-size: Theme.text-note;
+                overflow: elide;
+            }
+            TouchArea { clicked => { Act.use-side(root.right); root.take-keys(); } }
+        }
+        if !root.grid: Rectangle {
+            height: 30px;
+            HorizontalLayout {
+                x: Theme.space-base;
+                width: parent.width - 2 * Theme.space-base;
+                padding-left: Theme.space-large;
+                for column[i] in root.columns: Rectangle {
+                    width: column.width > 0 ? column.width : max(80px, main.width - 2 * Theme.space-base - Theme.space-large - root.fixed);
+                    Words {
+                        x: 0;
+                        width: parent.width - Theme.space-wider;
+                        height: 100%;
+                        text: column.title + (column.sorted == "up" ? "  \u{2191}" : column.sorted == "down" ? "  \u{2193}" : "");
+                        color: Theme.mute;
+                        font-size: Theme.text-note;
+                        horizontal-alignment: column.id == "size" ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+                        overflow: elide;
+                    }
+                    accessible-role: button;
+                    accessible-label: "Sort by " + column.title;
+                    accessible-action-default => { Act.use-side(root.right); Act.sort(column.id); }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Act.use-side(root.right); Act.sort(column.id); }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                Act.use-side(root.right); Act.columns(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                    // The edge on its left, since the name takes what is left.
+                    if column.width > 0: edge := TouchArea {
+                        property <length> from;
+                        x: -4px - Theme.space-wider / 2;
+                        width: 8px;
+                        mouse-cursor: col-resize;
+                        moved => {
+                            if (self.pressed) {
+                                Act.use-side(root.right); Act.width(column.id, column.width - (self.mouse-x - self.pressed-x));
+                            }
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.up) { Act.width(column.id, -1px); }
+                        }
+                    }
+                }
+            }
+        }
+        main := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            // Below what takes the mouse, since they are gone.
+            for old in root.stays > 0 && !root.before-grid ? root.before : []: Line {
+ right: root.right;
+                x: Theme.space-base - (1 - root.stays) * root.enter-x * 2;
+                y: old.index * root.row-height + root.before-y - (1 - root.stays) * root.enter-y;
+                width: lines.width;
+                height: root.row-height;
+                come: root.stays;
+                file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
+            }
+            for old in root.stays > 0 && root.before-grid ? root.before : []: Tile {
+ right: root.right;
+                x: root.cross(old.index) + 3px - (1 - root.stays) * root.enter-x * 2;
+                y: floor(old.index / root.across) * root.tile-height + root.before-y + 3px - (1 - root.stays) * root.enter-y;
+                width: tiles.width / root.across - 6px;
+                height: root.tile-height - 6px;
+                come: root.stays;
+                file: old.row; index: -1; icon: root.icon-size;
+            }
+            for old in root.settled < 1 && !root.grid ? root.gone : []: Line {
+ right: root.right;
+                x: Theme.space-base;
+                y: old.index * root.row-height + lines.content-y;
+                width: lines.width;
+                height: root.row-height;
+                come: 1 - root.settled;
+                file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
+            }
+            for old in root.settled < 1 && root.grid ? root.gone : []: Tile {
+ right: root.right;
+                x: root.cross(old.index) + 3px;
+                y: floor(old.index / root.across) * root.tile-height + tiles.content-y + 3px;
+                width: tiles.width / root.across - 6px;
+                height: root.tile-height - 6px;
+                come: 1 - root.settled;
+                file: old.row; index: -1; icon: root.icon-size;
+            }
+            TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        Act.use-side(root.right);
+                        Act.pick(-1, event.modifiers.control, event.modifiers.shift);
+                        root.take-keys();
+                        if (event.button == PointerEventButton.right) {
+                            Act.menu(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+            lines := ListView {
+                visible: !root.grid;
+                animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
+                x: Theme.space-base;
+                y: (1 - root.entered) * root.enter-y;
+                width: parent.width - 2 * Theme.space-base;
+                // The list itself says where the outer one goes.
+                for row[i] in root.grid ? [] : root.rows: Rectangle {
+                    height: root.row-height;
+                    width: lines.width;
+                    property <float> entry: root.entered >= 1 ? 1 : root.come(i + lines.content-y / root.row-height);
+                    Line {
+ right: root.right;
+                        x: (1 - parent.entry) * root.enter-x;
+                        y: root.settled == 1 || row.was < 0 ? 0px : root.off((row.was - i) * root.row-height);
+                        width: 100%;
+                        height: 100%;
+                        come: row.was < 0 ? min(parent.entry, root.settled) : parent.entry;
+                        glow: row.was < 0 ? root.glow : 0;
+                        file: row; index: i; columns: root.columns; fixed: root.fixed; single: root.single;
+                    }
+                }
+            }
+            tiles := ListView {
+                visible: root.grid;
+                animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
+                y: (1 - root.entered) * root.enter-y;
+                for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
+                    height: root.tile-height;
+                    for column in min(root.across, root.rows.length - line * root.across): Tile {
+ right: root.right;
+                        property <float> entry: root.entered >= 1 ? 1 : root.come((line + tiles.content-y / root.tile-height) * 3 + column);
+                        property <bool> moves: root.settled != 1 && self.file.was >= 0;
+                        come: self.file.was < 0 ? min(self.entry, root.settled) : self.entry;
+                        glow: self.file.was < 0 ? root.glow : 0;
+                        x: column * (tiles.width / root.across) + 3px + (1 - self.entry) * root.enter-x
+                            + (self.moves ? (root.cross(self.file.was) - root.cross(column)) * (1 - root.settled) : 0px);
+                        y: 3px + (self.moves ? root.off((floor(self.file.was / root.across) - line) * root.tile-height) : 0px);
+                        width: tiles.width / root.across - 6px;
+                        height: root.tile-height - 6px;
+                        index: line * root.across + column;
+                        file: root.rows[self.index];
+                        icon: root.icon-size;
+                        single: root.single;
+                    }
+                }
+            }
+            // Goes from file to file, above them but out of the way of the mouse.
+            if root.ring > 0: Rectangle {
+                x: root.grid ? root.ring-column * (tiles.width / root.across) + 3px : Theme.space-base;
+                y: root.grid ? root.ring-row * root.tile-height + tiles.content-y + 3px : root.ring-row * root.row-height + lines.content-y;
+                width: root.grid ? tiles.width / root.across - 6px : lines.width;
+                height: root.grid ? root.tile-height - 6px : root.row-height;
+                border-radius: root.grid ? Theme.radius-card : Theme.radius-tile;
+                border-width: Theme.border-thin;
+                border-color: Theme.line-hover;
+                opacity: root.ring * (0.35 + 0.65 * root.bright);
+            }
+            if root.rows.length == 0: Words {
+                y: (1 - root.entered) * 24px;
+                transform-scale: 0.9 + 0.1 * root.entered;
+                text: root.empty;
+                opacity: root.entered;
+                color: Theme.mute;
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+export component Files inherits Window {
+    in property <string> folder-title: "Files";
+    in property <string> path;
+    in property <[Column]> columns;
+    in property <length> fixed;
+    in property <[Row]> rows;
+    in property <[Place]> places;
+    in property <int> here: -1;
+    in property <[Choice]> left;
+    in property <[Choice]> right;
+    in property <string> toolbar: "top";
+    in property <string> sidebar: "left";
+    in property <length> sidebar-width: 200px;
+    in property <[string]> tabs;
+    in property <int> tab;
+    in property <bool> grid;
+    // Until the window has been drawn once, or for a moment at most.
+    in-out property <bool> waiting: true;
+    out property <float> up: waiting ? 0 : 1;
+    animate up { duration: Motion.enter * 1.4; easing: ease-out; }
+    Timer { interval: 150ms; running: root.waiting; triggered => { root.waiting = false; } }
+
+    // What the files need to move. See Pane.
+    in property <int> current: -1;
+    in property <[Gone]> before;
+    in property <bool> leaving;
+    in property <bool> glows;
+    in property <bool> entering;
+    in property <length> enter-x;
+    in property <length> enter-y;
+    in property <bool> sliding;
+    in property <[Gone]> gone;
+    out property <float> stays: files.stays;
+    out property <float> glow: files.glow;
+    out property <float> entered: files.entered;
+    out property <float> settled: files.settled;
+    out property <int> first: files.first;
+    out property <int> seen: files.seen;
+    out property <int> across: files.across;
+    out property <int> page: files.page;
+    public function remember() { files.remember(); }
+    public function reveal(index: int) { files.reveal(index); }
+    public function to-top() { files.to-top(); }
+    // The same for the files on the right, if there are two sides.
+    in property <bool> split;
+    in property <bool> on-right;
+    in property <string> title-left;
+    in property <string> b-title;
+    // Where the right side starts.
+    out property <length> b-from: other.absolute-position.x;
+    property <float> apart: split ? 1 : 0;
+    animate apart { duration: Motion.enter; easing: ease-out; }
+    in property <[Column]> b-columns;
+    in property <length> b-fixed;
+    in property <[Row]> b-rows;
+    in property <bool> b-grid;
+    in property <string> b-empty;
+    in property <int> b-current: -1;
+    in property <[Gone]> b-before;
+    in property <bool> b-leaving;
+    in property <bool> b-glows;
+    in property <bool> b-entering;
+    in property <length> b-enter-x;
+    in property <length> b-enter-y;
+    in property <bool> b-sliding;
+    in property <[Gone]> b-gone;
+    out property <float> b-stays: other.stays;
+    out property <float> b-glow: other.glow;
+    out property <float> b-entered: other.entered;
+    out property <float> b-settled: other.settled;
+    out property <int> b-first: other.first;
+    out property <int> b-seen: other.seen;
+    out property <int> b-across: other.across;
+    out property <int> b-page: other.page;
+    public function b-remember() { other.remember(); }
+    public function b-reveal(index: int) { other.reveal(index); }
+    public function b-to-top() { other.to-top(); }
     out property <float> menu-shown: menu-open ? 1 : 0;
     animate menu-shown { duration: menu-open ? Motion.move : Motion.fade; easing: Curve.usual; }
     out property <float> ask-shown: asking ? 1 : 0;
@@ -1027,26 +1331,6 @@ export component Files inherits Window {
     in-out property <string> ask-written;
     in-out property <bool> ask-all;
 
-    out property <int> across: max(1, floor(main.width / tile-width));
-    out property <int> page: max(1, floor(main.height / (grid ? tile-height : row-height)));
-    property <length> tile-width: max(110px, icon-size + 46px);
-    property <length> tile-height: icon-size + 3 * Theme.space-large + 20px;
-
-    // Scroll as little as needed to have this one in view.
-    property <bool> gliding;
-    public function reveal(index: int) {
-        gliding = true;
-        if (grid) {
-            tiles.content-y = fitted(floor(index / across) * tile-height, tile-height, tiles.content-y, tiles.visible-height);
-        } else {
-            lines.content-y = fitted(index * row-height, row-height, lines.content-y, lines.visible-height);
-        }
-        gliding = false;
-    }
-    pure function fitted(top: length, tall: length, now: length, room: length) -> length {
-        return top + now < 0px ? -top : top + tall + now > room ? room - top - tall : now;
-    }
-    public function to-top() { tiles.content-y = 0; lines.content-y = 0; }
     public function take-keys() { keys.focus(); }
     public function take-search() { if (toolbar == "bottom") { low.find-focus(); } else { high.find-focus(); } }
 
@@ -1137,168 +1421,61 @@ export component Files inherits Window {
                             }
                         }
                     }
-                    if !root.grid: Rectangle {
-                        height: 30px;
-                        HorizontalLayout {
-                            x: Theme.space-base;
-                            width: parent.width - 2 * Theme.space-base;
-                            padding-left: Theme.space-large;
-                            for column[i] in root.columns: Rectangle {
-                                width: column.width > 0 ? column.width : max(80px, main.width - 2 * Theme.space-base - Theme.space-large - root.fixed);
-                                Words {
-                                    x: 0;
-                                    width: parent.width - Theme.space-wider;
-                                    height: 100%;
-                                    text: column.title + (column.sorted == "up" ? "  \u{2191}" : column.sorted == "down" ? "  \u{2193}" : "");
-                                    color: Theme.mute;
-                                    font-size: Theme.text-note;
-                                    horizontal-alignment: column.id == "size" ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
-                                    overflow: elide;
-                                }
-                                accessible-role: button;
-                                accessible-label: "Sort by " + column.title;
-                                accessible-action-default => { Act.sort(column.id); }
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { Act.sort(column.id); }
-                                    pointer-event(event) => {
-                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                                            Act.columns(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                                        }
-                                    }
-                                }
-                                // The edge on its left, since the name takes what is left.
-                                if column.width > 0: edge := TouchArea {
-                                    property <length> from;
-                                    x: -4px - Theme.space-wider / 2;
-                                    width: 8px;
-                                    mouse-cursor: col-resize;
-                                    moved => {
-                                        if (self.pressed) {
-                                            Act.width(column.id, column.width - (self.mouse-x - self.pressed-x));
-                                        }
-                                    }
-                                    pointer-event(event) => {
-                                        if (event.kind == PointerEventKind.up) { Act.width(column.id, -1px); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    main := Rectangle {
+                    Rectangle {
                         vertical-stretch: 1;
-                        clip: true;
-                        // Below what takes the mouse, since they are gone.
-                        for old in root.stays > 0 && !root.before-grid ? root.before : []: Line {
-                            x: Theme.space-base - (1 - root.stays) * root.enter-x * 2;
-                            y: old.index * root.row-height + root.before-y - (1 - root.stays) * root.enter-y;
-                            width: lines.width;
-                            height: root.row-height;
-                            come: root.stays;
-                            file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
+                        files := Pane {
+                            x: 0;
+                            width: parent.width - parent.width / 2 * root.apart;
+ two: root.split; used: !root.split || !root.on-right; title: root.title-left;
+                            columns: root.columns;
+                            fixed: root.fixed;
+                            rows: root.rows;
+                            grid: root.grid;
+                            waiting: root.waiting;
+                            single: root.single;
+                            icon-size: root.icon-size;
+                            row-height: root.row-height;
+                            empty: root.empty;
+                            current: root.current;
+                            before: root.before;
+                            leaving: root.leaving;
+                            glows: root.glows;
+                            entering: root.entering;
+                            enter-x: root.enter-x;
+                            enter-y: root.enter-y;
+                            sliding: root.sliding;
+                            gone: root.gone;
+                            take-keys => { keys.focus(); }
                         }
-                        for old in root.stays > 0 && root.before-grid ? root.before : []: Tile {
-                            x: root.cross(old.index) + 3px - (1 - root.stays) * root.enter-x * 2;
-                            y: floor(old.index / root.across) * root.tile-height + root.before-y + 3px - (1 - root.stays) * root.enter-y;
-                            width: tiles.width / root.across - 6px;
-                            height: root.tile-height - 6px;
-                            come: root.stays;
-                            file: old.row; index: -1; icon: root.icon-size;
+                        other := Pane {
+                            x: parent.width - self.width * root.apart;
+                            visible: root.apart > 0;
+ right: true; two: true; used: root.on-right; title: root.b-title;
+                            width: (parent.width - 1px) / 2;
+                            columns: root.b-columns;
+                            fixed: root.b-fixed;
+                            rows: root.b-rows;
+                            grid: root.b-grid;
+                            waiting: root.waiting;
+                            single: root.single;
+                            icon-size: root.icon-size;
+                            row-height: root.row-height;
+                            empty: root.b-empty;
+                            current: root.b-current;
+                            before: root.b-before;
+                            leaving: root.b-leaving;
+                            glows: root.b-glows;
+                            entering: root.b-entering;
+                            enter-x: root.b-enter-x;
+                            enter-y: root.b-enter-y;
+                            sliding: root.b-sliding;
+                            gone: root.b-gone;
+                            take-keys => { keys.focus(); }
                         }
-                        for old in root.settled < 1 && !root.grid ? root.gone : []: Line {
-                            x: Theme.space-base;
-                            y: old.index * root.row-height + lines.content-y;
-                            width: lines.width;
-                            height: root.row-height;
-                            come: 1 - root.settled;
-                            file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
-                        }
-                        for old in root.settled < 1 && root.grid ? root.gone : []: Tile {
-                            x: root.cross(old.index) + 3px;
-                            y: floor(old.index / root.across) * root.tile-height + tiles.content-y + 3px;
-                            width: tiles.width / root.across - 6px;
-                            height: root.tile-height - 6px;
-                            come: 1 - root.settled;
-                            file: old.row; index: -1; icon: root.icon-size;
-                        }
-                        TouchArea {
-                            pointer-event(event) => {
-                                if (event.kind == PointerEventKind.down) {
-                                    Act.pick(-1, event.modifiers.control, event.modifiers.shift);
-                                    keys.focus();
-                                    if (event.button == PointerEventButton.right) {
-                                        Act.menu(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                                    }
-                                }
-                            }
-                        }
-                        lines := ListView {
-                            visible: !root.grid;
-                            animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
-                            x: Theme.space-base;
-                            y: (1 - root.entered) * root.enter-y;
-                            width: parent.width - 2 * Theme.space-base;
-                            // The list itself says where the outer one goes.
-                            for row[i] in root.grid ? [] : root.rows: Rectangle {
-                                height: root.row-height;
-                                width: lines.width;
-                                property <float> entry: root.entered >= 1 ? 1 : root.come(i + lines.content-y / root.row-height);
-                                Line {
-                                    x: (1 - parent.entry) * root.enter-x;
-                                    y: root.settled == 1 || row.was < 0 ? 0px : root.off((row.was - i) * root.row-height);
-                                    width: 100%;
-                                    height: 100%;
-                                    come: row.was < 0 ? min(parent.entry, root.settled) : parent.entry;
-                                    glow: row.was < 0 ? root.glow : 0;
-                                    file: row; index: i; columns: root.columns; fixed: root.fixed; single: root.single;
-                                }
-                            }
-                        }
-                        tiles := ListView {
-                            visible: root.grid;
-                            animate content-y { duration: root.gliding ? Motion.move : 0ms; easing: ease-out; }
-                            y: (1 - root.entered) * root.enter-y;
-                            for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
-                                height: root.tile-height;
-                                for column in min(root.across, root.rows.length - line * root.across): Tile {
-                                    property <float> entry: root.entered >= 1 ? 1 : root.come((line + tiles.content-y / root.tile-height) * 3 + column);
-                                    property <bool> moves: root.settled != 1 && self.file.was >= 0;
-                                    come: self.file.was < 0 ? min(self.entry, root.settled) : self.entry;
-                                    glow: self.file.was < 0 ? root.glow : 0;
-                                    x: column * (tiles.width / root.across) + 3px + (1 - self.entry) * root.enter-x
-                                        + (self.moves ? (root.cross(self.file.was) - root.cross(column)) * (1 - root.settled) : 0px);
-                                    y: 3px + (self.moves ? root.off((floor(self.file.was / root.across) - line) * root.tile-height) : 0px);
-                                    width: tiles.width / root.across - 6px;
-                                    height: root.tile-height - 6px;
-                                    index: line * root.across + column;
-                                    file: root.rows[self.index];
-                                    icon: root.icon-size;
-                                    single: root.single;
-                                }
-                            }
-                        }
-                        // Goes from file to file, above them but out of the way of the mouse.
-                        if root.ring > 0: Rectangle {
-                            x: root.grid ? root.ring-column * (tiles.width / root.across) + 3px : Theme.space-base;
-                            y: root.grid ? root.ring-row * root.tile-height + tiles.content-y + 3px : root.ring-row * root.row-height + lines.content-y;
-                            width: root.grid ? tiles.width / root.across - 6px : lines.width;
-                            height: root.grid ? root.tile-height - 6px : root.row-height;
-                            border-radius: root.grid ? Theme.radius-card : Theme.radius-tile;
-                            border-width: Theme.border-thin;
-                            border-color: Theme.line-hover;
-                            opacity: root.ring;
-                        }
-                        if root.rows.length == 0: Words {
-                            y: (1 - root.entered) * 24px;
-                            transform-scale: 0.9 + 0.1 * root.entered;
-                            text: root.empty;
-                            opacity: root.entered;
-                            color: Theme.mute;
-                            width: 100%;
-                            height: 100%;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
+                        if root.apart > 0: Rectangle {
+ x: parent.width - parent.width / 2 * root.apart; width: 1px; background: Theme.line-rest; }
+                        // It is on its way out, and nothing in it is known any more.
+                        if root.apart > 0 && !root.split: TouchArea { }
                     }
                 }
                 if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }

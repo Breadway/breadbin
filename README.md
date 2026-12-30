@@ -91,6 +91,13 @@ Space shows what is in a file: pictures, PDFs, a still picture of a video, or
 the start of a text. The arrow keys go on to other files meanwhile, Enter opens
 the file, and Space or Escape closes the look. In the config file it is `look`.
 
+### Two sides
+
+F3 shows a second folder beside the first, and one again. Each side has its own
+tabs, selection and history. Tab or a click goes to the other side. Ctrl+Shift+C
+copies what is selected to it, and Ctrl+Shift+X moves it. In the config file
+these are `split`, `other_side`, `copy_across` and `move_across`.
+
 ### Many names at once
 
 Rename, with more than one thing selected, shows every new name before it is

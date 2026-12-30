@@ -83,6 +83,12 @@ pub enum Act {
     NewTab,
     CloseTab,
     NextTab,
+    /// Two folders beside each other, or one again.
+    Split,
+    OtherSide,
+    /// To the folder on the other side.
+    CopyAcross,
+    MoveAcross,
     NewFolder,
     Cut,
     Copy,
@@ -234,8 +240,9 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, NewFolder, Rename, Trash, Extract,
-                Compress, Terminal, CopyPath, Properties, Columns, OnlyHere,
+                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, CopyAcross, MoveAcross, NewFolder,
+                Rename, Trash, Extract, Compress, Terminal, CopyPath, Properties, Columns,
+                OnlyHere,
             ],
             most: 8,
         }
@@ -265,7 +272,11 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 21] = [
+const KEYS: [(Act, &str); 25] = [
+    (Act::Split, "F3"),
+    (Act::OtherSide, "Tab"),
+    (Act::CopyAcross, "Ctrl+Shift+C"),
+    (Act::MoveAcross, "Ctrl+Shift+X"),
     (Act::Look, "Space"),
     (Act::Back, "Alt+Left"),
     (Act::Forward, "Alt+Right"),

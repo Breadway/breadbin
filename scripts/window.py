@@ -18,7 +18,7 @@ from smoke import CTRL, LEFT, RIGHT, SHIFT, ask, check, shot, until, windows
 
 KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
 KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
-KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "tab": 15, "/": 53, "right": 106, "home": 102}
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "tab": 15, "/": 53, "right": 106, "f3": 61, "home": 102}
 smoke.KEYS = KEYS
 TOP = HOME + "/files"
 CONFIG = HOME + "/.config/breadbin/config.toml"
@@ -128,6 +128,77 @@ def control(keys, app):
     pause(0.6)
     check("Ctrl+W closes them", state()["tabs"] == 1 and app.poll() is None, state())
 
+    # Two sides
+    import shutil
+    for name in ("a/one.txt", "a/two.txt", "b/three.txt", "b/deep/x.txt"):
+        write("sides/" + name, name)
+    msg("go", path=TOP + "/sides/a")
+    pause(0.7)
+    split = lambda: state()["split"]
+    keys.tap("tab")
+    check("with one side Tab does nothing", split() is None and at() == TOP + "/sides/a", state())
+    keys.tap("f3")
+    until("F3 shows the folder twice", lambda: split() and split()["other"] == {"path": TOP + "/sides/a"} and split()["items"] == 2 and not split()["right"], 3)
+    pause(0.5)
+    keys.tap("tab")
+    pause(0.3)
+    check("Tab goes to the other side", split()["right"], split())
+    msg("go", path=TOP + "/sides/b")
+    until("which goes elsewhere by itself", lambda: at() == TOP + "/sides/b" and state()["items"] == 2 and split()["other"] == {"path": TOP + "/sides/a"}, 3)
+    pause(0.5)
+    shot("sides")
+    msg("select", paths=[TOP + "/sides/b/three.txt"])
+    keys.tap("c", CTRL, SHIFT)
+    until("a file is copied across", lambda: there("sides/a/three.txt") and there("sides/b/three.txt"), 3)
+    until("and shows there", lambda: split()["items"] == 3, 3)
+    keys.click(400, 700)
+    pause(0.4)
+    check("a click goes to the left side", not split()["right"] and at() == TOP + "/sides/a", state())
+    check("the right one keeps its selection", split()["selected"] == [TOP + "/sides/b/three.txt"], split())
+    msg("select", paths=[TOP + "/sides/a/one.txt"])
+    keys.tap("x", CTRL, SHIFT)
+    until("and moved", lambda: there("sides/b/one.txt") and not there("sides/a/one.txt"), 3)
+    pause(0.6)
+    keys.tap("z", CTRL)
+    until("which can be undone", lambda: there("sides/a/one.txt") and not there("sides/b/one.txt"), 3)
+    pause(0.6)
+    write("sides/b/new.txt", "new")
+    until("the side that is not used sees changes too", lambda: split()["items"] == 3, 3)
+    # one, three, two on the left; deep, new, three on the right
+    keys.move(400, 135)
+    keys.button(LEFT, 1)
+    keys.glide((400, 135), (1400, 700), 30)
+    pause(0.5)
+    shot("sides-drag")
+    keys.button(LEFT, 0)
+    until("a drop on the other side asks", lambda: state()["menu"], 3)
+    msg("choose", entry="drop:move")
+    until("and moves there", lambda: there("sides/b/one.txt") and not there("sides/a/one.txt"), 3)
+    pause(0.8)
+    keys.move(400, 169)
+    keys.button(LEFT, 1)
+    keys.glide((400, 169), (1400, 135), 30)
+    pause(0.5)
+    keys.button(LEFT, 0)
+    until("also on a folder there", lambda: state()["menu"], 3)
+    msg("choose", entry="drop:copy")
+    until("into which it goes", lambda: there("sides/b/deep/two.txt"), 3)
+    pause(0.8)
+    keys.click(1400, 700)
+    pause(0.4)
+    keys.tap("f3")
+    pause(0.8)
+    check("F3 leaves the side that was used", split() is None and at() == TOP + "/sides/b", state())
+    write("sides/b/later.txt", "later")
+    until("which still sees changes", lambda: state()["items"] == 5, 3)
+    keys.click(400, 135)
+    pause(0.4)
+    check("and the mouse still works", len(state()["selected"]) == 1, state())
+    shot("sides-one")
+    msg("go", path=TOP)
+    shutil.rmtree(TOP + "/sides")
+    pause(0.6)
+
     # Many names
     for name in ("one.txt", "two.txt", "three.txt", "taken.md"):
         write("many/" + name, name)
@@ -174,7 +245,6 @@ def control(keys, app):
     until("Enter gives them", lambda: names("many") == ["ne.txt", "taken.md", "three.txt", "tw.txt"], 3)
     pause(0.6)
     msg("go", path=TOP)
-    import shutil
     shutil.rmtree(TOP + "/many")
     pause(0.6)
 
@@ -731,6 +801,18 @@ def main():
     os.makedirs(TOP + "/full")
     for n in range(20000):
         open(f"{TOP}/full/picture {n}.jpg", "w").close()
+    def threads():
+        """The CPU time of each thread, by its number and name."""
+        all_threads = {}
+        for number in os.listdir(f"/proc/{app.pid}/task"):
+            try:
+                with open(f"/proc/{app.pid}/task/{number}/stat") as f:
+                    name, rest = f.read().split("(", 1)[1].rsplit(")", 1)
+            except OSError:
+                continue
+            all_threads[f"{number} {name}"] = sum(int(n) for n in rest.split()[11:13])
+        return all_threads
+
     ticks = lambda: sum(int(n) for n in open(f"/proc/{app.pid}/stat").read().rsplit(")", 1)[1].split()[11:13])
     pause(1)
     before = ticks()
@@ -748,9 +830,11 @@ def main():
     pause()
     shot("full")
     pause(1)
-    before = ticks()
+    before, by_thread = ticks(), threads()
     time.sleep(4)
-    check("no CPU while idle", ticks() - before <= 1, ticks() - before)
+    used = ticks() - before
+    busy = {k: n - by_thread.get(k, 0) for k, n in threads().items() if n > by_thread.get(k, 0)}
+    check("no CPU while idle", used <= 1, busy if used > 1 else used)
     pss = next(l for l in open(f"/proc/{app.pid}/smaps_rollup") if l.startswith("Pss:"))
     print(f"      memory {int(pss.split()[1]) / 1024:.0f} MB")
     smoke.do("close")
