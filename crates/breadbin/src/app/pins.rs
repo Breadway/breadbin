@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use breadbin_core::config::{self, Arrange};
 use slint::{ComponentHandle, Model};
 
-use super::{App, Choice, Location, choice, config_path, list};
+use super::{App, Choice, Location, choice, config_path, filters::FILTER, list};
 use crate::Theme;
 
 /// So close to the edge of a place means between two of them.
@@ -13,7 +13,7 @@ const EDGE: f32 = 7.0;
 
 impl App {
     /// As it is written in the config file.
-    fn as_item(&self, path: &Path) -> Option<String> {
+    pub(super) fn as_item(&self, path: &Path) -> Option<String> {
         match path.strip_prefix(&self.home) {
             Ok(rest) if rest.as_os_str().is_empty() => Some("home".into()),
             Ok(rest) => rest.to_str().map(|r| format!("~/{r}")),
@@ -158,9 +158,16 @@ impl App {
 
     pub(super) fn drop_item(&mut self, item: &str) {
         let items = &self.config.sidebar.items;
-        if let Some(at) = items.iter().position(|i| i == item) {
-            self.arrange(Arrange::Remove(at));
+        let Some(at) = items.iter().position(|i| i == item) else {
+            return;
+        };
+        let text = config_path().and_then(|p| std::fs::read_to_string(p).ok());
+        let mut new = config::arrange(&text.unwrap_or_default(), Arrange::Remove(at));
+        // Nothing else would show a filter.
+        if let Some(name) = item.strip_prefix(FILTER) {
+            new = new.and_then(|t| config::drop_filter(&t, name));
         }
+        self.save_config(new);
     }
 
     /// The gap in the sidebar that folders dragged from here would go to.

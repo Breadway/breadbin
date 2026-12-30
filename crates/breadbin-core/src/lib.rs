@@ -10,6 +10,7 @@ pub mod bulk;
 pub mod config;
 pub mod disk;
 pub mod erase;
+pub mod filter;
 pub mod folder;
 pub mod history;
 pub mod names;

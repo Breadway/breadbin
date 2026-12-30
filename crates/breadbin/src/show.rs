@@ -140,6 +140,7 @@ pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
         Act::Compress => ("compress", "box", "Compress"),
         Act::Properties => ("properties", "gear", "Properties"),
         Act::Columns => ("columns", "panel", "Columns"),
+        Act::Filter => ("filter", "mark", "Show only some"),
         Act::Sizes => ("sizes", "shelf", "What takes up space"),
         Act::Palette => ("palette", "search", "Find an action"),
         Act::Pin => ("pin", "pin", "Add to the sidebar"),

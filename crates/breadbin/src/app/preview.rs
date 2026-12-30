@@ -377,6 +377,17 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "Only some kinds: a bar slides in, and the others go",
+        &[
+            Run(|a| a.act(Do::Filter)),
+            Wait(800),
+            Run(|a| a.choose_filter("kind", "0")),
+            Wait(1200),
+            Run(App::turn_filter),
+            Wait(1200),
+        ],
+    ),
+    (
         "Folders that fit are listed while the path is written",
         &[
             Run(|a| {
