@@ -140,6 +140,7 @@ pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
         Act::Compress => ("compress", "box", "Compress"),
         Act::Properties => ("properties", "gear", "Properties"),
         Act::Columns => ("columns", "panel", "Columns"),
+        Act::Pin => ("pin", "pin", "Add to the sidebar"),
         Act::OnlyHere => ("only_here", "pin", "Look different only here"),
         Act::NewTab => ("new_tab", "pip", "Open in a new tab"),
         Act::CloseTab => ("close_tab", "x", "Close the tab"),

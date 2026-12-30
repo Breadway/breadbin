@@ -61,6 +61,8 @@ export struct Place {
     here: bool,
     // For a disk that can be taken out: what to run for that.
     eject: string,
+    // Which one it is in the config file.
+    item: int,
 }
 
 export struct Choice {
@@ -93,6 +95,9 @@ export global Act {
     // Names for many: something was written, give them, or do not.
     callback name-on;
     callback undo-one(int);
+    // A place in the sidebar goes to a gap between others.
+    callback move-place(int, int);
+    callback place-menu(int, length, length);
     callback turn-right(int);
     callback hide-history;
     callback give-names;
@@ -385,6 +390,15 @@ component Sidebar inherits Rectangle {
     // The one that is shown, or -1.
     in property <int> here;
     in property <float> up;
+    in property <bool> still;
+    // The gap that a folder dragged here would go to, or -1.
+    in property <int> pin-at;
+    // The place that is being moved, and to where.
+    property <int> moving: -1;
+    property <int> gap: -1;
+    property <length> hand;
+    property <length> each: Theme.size-button + Theme.space-adjacent;
+    property <int> line: moving >= 0 ? gap : pin-at;
     background: Theme.raise;
     Rectangle {
         x: Theme.space-base;
@@ -403,7 +417,9 @@ component Sidebar inherits Rectangle {
         alignment: start;
         for place[i] in root.places: Rectangle {
             property <float> come: root.up >= 1 ? 1 : clamp(root.up * 2 - i / 10, 0, 1);
-            opacity: self.come;
+            property <float> held: root.moving == i ? 0.35 : 1;
+            animate held { duration: Motion.fade; }
+            opacity: self.come * self.held;
             transform-scale: 0.85 + 0.15 * self.come;
             height: Theme.size-button;
             border-radius: Theme.radius-control;
@@ -429,8 +445,32 @@ component Sidebar inherits Rectangle {
             }
             press := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { Act.go(place.path); }
+                property <bool> taken;
+                property <bool> left;
+                clicked => { if (!self.taken) { Act.go(place.path); } }
                 changed has-hover => { Act.over(-1, place.path, false, self.has-hover); }
+                moved => {
+                    if (self.left && !root.still && (self.taken || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                        self.taken = true;
+                        root.hand = i * root.each + self.mouse-y;
+                        root.gap = clamp(round(root.hand / root.each), 0, root.places.length);
+                        root.moving = i;
+                    }
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        self.taken = false;
+                        self.left = event.button == PointerEventButton.left;
+                        if (event.button == PointerEventButton.right) {
+                            Act.place-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                    if (event.kind == PointerEventKind.cancel) { root.moving = -1; }
+                    if (event.kind == PointerEventKind.up && root.moving == i) {
+                        root.moving = -1;
+                        Act.move-place(i, root.gap);
+                    }
+                }
             }
             if place.eject != "": Button {
                 x: parent.width - self.width;
@@ -440,6 +480,33 @@ component Sidebar inherits Rectangle {
                 clicked => { Act.run(place.eject); }
             }
         }
+    }
+    if root.moving >= 0: Rectangle {
+        x: Theme.space-base;
+        y: Theme.space-base + root.hand - self.height / 2;
+        width: parent.width - 2 * Theme.space-base;
+        height: Theme.size-button;
+        border-radius: Theme.radius-control;
+        background: Theme.raise2;
+        opacity: 0.85;
+        transform-scale: 1.03;
+        Words {
+            x: Theme.space-large;
+            width: parent.width - 2 * Theme.space-large;
+            height: 100%;
+            text: root.places[root.moving].title;
+            overflow: elide;
+        }
+    }
+    // Between the places, where something would go.
+    if root.line >= 0: Rectangle {
+        x: Theme.space-base;
+        y: Theme.space-base + root.line * root.each - 2px;
+        animate y { duration: Motion.fade; easing: ease-out; }
+        width: parent.width - 2 * Theme.space-base;
+        height: 3px;
+        border-radius: Theme.radius-bar;
+        background: Theme.accent;
     }
 }
 
@@ -1282,6 +1349,9 @@ export component Files inherits Window {
     in property <[Row]> rows;
     in property <[Place]> places;
     in property <int> here: -1;
+    in property <int> pin-at: -1;
+    out property <length> sidebar-top: high.height;
+    out property <length> sidebar-bottom: high.height + body.height;
     in property <[Choice]> left;
     in property <[Choice]> right;
     in property <string> toolbar: "top";
@@ -1472,9 +1542,9 @@ export component Files inherits Window {
                 typing <=> root.typing; wrote: root.wrote; hints-open <=> root.hints-open;
                 done => { keys.focus(); }
             }
-            HorizontalLayout {
+            body := HorizontalLayout {
                 vertical-stretch: 1;
-                if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }
+                if root.sidebar == "left": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; still: root.picking; pin-at: root.pin-at; }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     Rectangle {
@@ -1591,7 +1661,7 @@ export component Files inherits Window {
                         if root.apart > 0 && !root.split: TouchArea { }
                     }
                 }
-                if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; }
+                if root.sidebar == "right": Sidebar { width: root.sidebar-width; places: root.places; here: root.here; up: root.up; still: root.picking; pin-at: root.pin-at; }
             }
             if root.picking: HorizontalLayout {
                 height: 50px;

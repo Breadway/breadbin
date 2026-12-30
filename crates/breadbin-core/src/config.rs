@@ -118,6 +118,8 @@ pub enum Act {
     Columns,
     /// View, columns and sorting for this folder alone, or not any more.
     OnlyHere,
+    /// In the sidebar, or not any more.
+    Pin,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -249,7 +251,7 @@ impl Default for Menu {
             entries: vec![
                 Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, CopyAcross, MoveAcross,
                 NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath,
-                Properties, Columns, OnlyHere,
+                Properties, Columns, OnlyHere, Pin,
             ],
             most: 8,
         }
@@ -439,6 +441,75 @@ pub fn change(text: &str, path: &[&str], value: impl Into<Value>) -> Result<Stri
     Ok(text)
 }
 
+/// What to do with the items of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arrange {
+    /// Before the one with this number.
+    Add(usize, String),
+    Remove(usize),
+    /// This one, to before that one.
+    Move(usize, usize),
+}
+
+/// Change the items of the sidebar. Comments between them stay.
+pub fn arrange(text: &str, how: Arrange) -> Result<String, String> {
+    let mut items = Config::parse(text)?.sidebar.items;
+    let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let written = file
+        .get_mut("sidebar")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|t| t.get_mut("items"))
+        .and_then(Item::as_array_mut);
+    let Some(array) = written else {
+        // Only now do the usual ones have to be written down.
+        arrange_list(&mut items, how);
+        let all: Array = items.into_iter().collect();
+        return change(text, &["sidebar", "items"], all);
+    };
+    let take = |array: &mut Array, at: usize| {
+        let gone = array.remove(at);
+        let before = gone.decor().prefix().and_then(|p| p.as_str());
+        // A comment before it may be about its neighbours.
+        if let Some(comment) = before.filter(|b| b.contains('#')).map(str::to_owned) {
+            if let Some(next) = array.get_mut(at) {
+                let old = next.decor().prefix().and_then(|p| p.as_str());
+                let new = comment + old.unwrap_or_default();
+                next.decor_mut().set_prefix(new);
+            } else {
+                let new = comment + array.trailing().as_str().unwrap_or_default();
+                array.set_trailing(new);
+            }
+        }
+        gone.as_str().unwrap_or_default().to_owned()
+    };
+    match how {
+        Arrange::Add(at, item) => array.insert(at.min(array.len()), item),
+        Arrange::Remove(at) if at < array.len() => drop(take(array, at)),
+        Arrange::Move(from, to) if from < array.len() => {
+            let item = take(array, from);
+            let to = to - usize::from(to > from);
+            array.insert(to.min(array.len()), item);
+        }
+        _ => {}
+    }
+    let text = file.to_string();
+    Config::parse(&text)?;
+    Ok(text)
+}
+
+fn arrange_list(items: &mut Vec<String>, how: Arrange) {
+    match how {
+        Arrange::Add(at, item) => items.insert(at.min(items.len()), item),
+        Arrange::Remove(at) if at < items.len() => drop(items.remove(at)),
+        Arrange::Move(from, to) if from < items.len() => {
+            let item = items.remove(from);
+            let to = to - usize::from(to > from);
+            items.insert(to.min(items.len()), item);
+        }
+        _ => {}
+    }
+}
+
 /// Leave a folder without settings of its own.
 pub fn forget(text: &str, folder: &str) -> Result<String, String> {
     let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
@@ -563,6 +634,34 @@ sort = { by = "size" }
         assert!(change(FILE, &["view"], "tree").is_err());
         assert!(change(FILE, &["view", "deeper"], 1).is_err());
         assert!(change("view = ", &["view"], "list").is_err());
+    }
+
+    #[test]
+    fn the_sidebar_is_arranged() {
+        use Arrange::{Add, Move, Remove};
+        let items = |text: &str| Config::parse(text).unwrap().sidebar.items;
+        let mine = "[sidebar]\n# places\nitems = [\n  \"home\", # first\n  # work\n  \"~/a\",\n  \"trash\",\n] # end\n";
+        for (how, wanted) in [
+            (Add(1, "~/b".into()), vec!["home", "~/b", "~/a", "trash"]),
+            (Add(9, "~/b".into()), vec!["home", "~/a", "trash", "~/b"]),
+            (Remove(1), vec!["home", "trash"]),
+            (Remove(2), vec!["home", "~/a"]),
+            (Remove(7), vec!["home", "~/a", "trash"]),
+            (Move(0, 3), vec!["~/a", "trash", "home"]),
+            (Move(2, 0), vec!["trash", "home", "~/a"]),
+            (Move(1, 1), vec!["home", "~/a", "trash"]),
+            (Move(1, 2), vec!["home", "~/a", "trash"]),
+        ] {
+            let new = arrange(mine, how.clone()).unwrap();
+            assert_eq!(items(&new), wanted, "{how:?}\n{new}");
+            for comment in ["# places", "# first", "# work", "# end"] {
+                assert!(new.contains(comment), "{how:?}\n{new}");
+            }
+        }
+        let new = arrange("# mine\n", Remove(0)).unwrap();
+        assert!(new.contains("# mine\n") && !items(&new).contains(&"home".into()));
+        assert_eq!(items(&new).len(), Config::default().sidebar.items.len() - 1);
+        assert!(arrange("view = ", Remove(0)).is_err());
     }
 
     #[test]

@@ -97,6 +97,13 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### The sidebar
+
+Drag a folder between two places to add it there, or use `pin` in the menu. A
+folder dropped on a place still moves or copies. Drag a place up or down to move
+it, and right click it to remove it. This only changes `items` under
+`[sidebar]` in the config file, never the folder.
+
 ### New files, copies and permissions
 
 `new_file` makes an empty file, or one like those in your Templates folder.
@@ -154,6 +161,7 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `rename` | `path`, `name` |
 | `new_file` | `path` |
 | `allow` | `paths`, `mode`, such as `644` |
+| `pin`, `unpin` | `paths`, folders for the sidebar |
 | `history` | |
 | `undo` | `id`, from `history` |
 | `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |
