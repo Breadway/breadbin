@@ -48,6 +48,7 @@ mod complete;
 mod face;
 mod looking;
 mod naming;
+mod palette;
 mod past;
 mod pins;
 pub mod preview;
@@ -181,6 +182,7 @@ struct App {
     closing: bool,
     done: Vec<past::Past>,
     history: past::History,
+    palette: palette::Palette,
     rights: rights::Rights,
     /// The templates in the menu.
     templates: Vec<PathBuf>,
@@ -447,6 +449,7 @@ pub fn run(
         closing: false,
         done: Vec::new(),
         history: past::History::default(),
+        palette: palette::Palette::default(),
         rights: rights::Rights::default(),
         templates: Vec::new(),
         watch,
@@ -571,16 +574,7 @@ fn connect(window: &Files) {
         });
     });
     act.on_go(|path| {
-        with(|app| {
-            let to = match path.as_str() {
-                TRASH => Location::Trash,
-                path => match path.strip_prefix(DISK) {
-                    Some(id) => return app.mount(id),
-                    None => Location::Folder(path.into()),
-                },
-            };
-            app.go(to, true);
-        });
+        with(|app| app.go_to_place(&path));
     });
     act.on_pick(|index, ctrl, shift| {
         with(|app| {
@@ -667,6 +661,14 @@ fn connect(window: &Files) {
     act.on_turn_right(|n| with(|app| app.turn_right(n as usize)));
     act.on_move_place(|n, gap| with(|app| app.move_place(n as usize, gap as usize)));
     act.on_place_menu(|n, x, y| with(|app| app.place_menu(n as usize, x, y)));
+    act.on_palette_edited(|| with(App::search_palette));
+    act.on_palette_key(|text| {
+        let mut used = false;
+        with(|app| used = app.palette_key(&text));
+        used
+    });
+    act.on_palette_run(|n| with(|app| app.run_palette(n)));
+    act.on_hide_palette(|| with(App::hide_palette));
     act.on_undo_one(|id| with(|app| app.undo_one(id as u64)));
     act.on_hide_history(|| with(App::hide_history));
     act.on_name_on(|| with(App::name_on));
@@ -988,6 +990,18 @@ impl App {
     }
 
     // Folders
+
+    /// Go to a folder, the trash or a disk, as the sidebar names them.
+    fn go_to_place(&mut self, path: &str) {
+        let to = match path {
+            TRASH => Location::Trash,
+            path => match path.strip_prefix(DISK) {
+                Some(id) => return self.mount(id),
+                None => Location::Folder(path.into()),
+            },
+        };
+        self.go(to, true);
+    }
 
     fn go(&mut self, to: Location, remember: bool) {
         if remember && to != self.at {
@@ -1557,7 +1571,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "sidebar": self.config.sidebar.items })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.
@@ -1808,6 +1822,10 @@ impl App {
             }
             return true;
         }
+        if self.window.get_palette_open() {
+            self.palette_key(text);
+            return true;
+        }
         if self.window.get_past_open() {
             self.history_key(text);
             return true;
@@ -2037,6 +2055,7 @@ impl App {
                     self.name_file(Some(template));
                 }
             }
+            ("goto", path) => self.go_to_place(path),
             ("place_tab", path) => self.open_tab(Location::Folder(path.into())),
             ("place_off", item) => self.drop_item(item),
             ("columns", id) => self.choose_columns(Some(id)),
@@ -2200,6 +2219,7 @@ impl App {
             Do::Columns => self.choose_columns(None),
             Do::OnlyHere => self.only_here(),
             Do::Pin => self.turn_pin(),
+            Do::Palette => self.show_palette(),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -3404,7 +3424,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 40] = [
+const ALL: [Do; 41] = [
+    Do::Palette,
     Do::Pin,
     Do::Redo,
     Do::NewFile,

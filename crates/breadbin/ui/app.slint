@@ -33,6 +33,14 @@ export struct Naming {
     same: bool,
 }
 
+// Something that can be done, or a folder to go to.
+export struct Found {
+    icon: string,
+    title: string,
+    note: string,
+    alarm: bool,
+}
+
 // Something that was done, and why it cannot be undone, if so.
 export struct Past {
     id: int,
@@ -95,6 +103,11 @@ export global Act {
     // Names for many: something was written, give them, or do not.
     callback name-on;
     callback undo-one(int);
+    callback palette-edited;
+    callback palette-key(string) -> bool;
+    // One of the rows, or -1 for the one that has the keys.
+    callback palette-run(int);
+    callback hide-palette;
     // A place in the sidebar goes to a gap between others.
     callback move-place(int, int);
     callback place-menu(int, length, length);
@@ -612,6 +625,82 @@ component Labelled inherits VerticalLayout {
     spacing: Theme.space-tight;
     Words { height: 18px; text: root.label; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
     @children
+}
+
+// A field, and below it what fits.
+component Palette inherits Rectangle {
+    in-out property <string> text;
+    in property <[Found]> rows;
+    in property <int> at;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
+    property <length> each: 36px;
+    background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
+    TouchArea { enabled: !root.still; clicked => { Act.hide-palette(); } }
+    changed still => { if (!root.still) { field.take-focus(); } }
+    changed at => {
+        all.content-y = max(min(all.content-y, -root.at * root.each + all.visible-height - root.each), -root.at * root.each);
+    }
+    changed rows => { all.content-y = 0; }
+    Rectangle {
+        width: min(620px, parent.width - 40px);
+        height: min(480px, parent.height - 40px);
+        y: max(20px, (parent.height - self.height) / 3) - (1 - root.shown) * 30px;
+        transform-scale: 0.92 + 0.08 * root.shown;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: "Find an action";
+        TouchArea { enabled: !root.still; }
+        VerticalLayout {
+            padding: Theme.space-wide;
+            spacing: Theme.space-large;
+            field := Field {
+                text <=> root.text;
+                still: root.still;
+                placeholder: "Find an action or a folder";
+                init => { if (!root.still) { self.take-focus(); } }
+                edited => { Act.palette-edited(); }
+                accepted => { Act.palette-run(-1); }
+                cancelled => { Act.hide-palette(); }
+                control(key) => { return Act.palette-key(key); }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                all := ListView {
+                    for row[i] in root.rows: Rectangle {
+                        height: root.each;
+                        width: all.width;
+                        border-radius: Theme.radius-tile;
+                        background: i == root.at ? Theme.raise2 : press.has-hover ? Theme.raise : Theme.clear;
+                        animate background { duration: Motion.fade; }
+                        accessible-role: list-item;
+                        accessible-label: row.title;
+                        accessible-item-index: i;
+                        accessible-item-selected: i == root.at;
+                        accessible-action-default => { if (!root.still) { Act.palette-run(i); } }
+                        press := TouchArea { enabled: !root.still; mouse-cursor: pointer; clicked => { Act.palette-run(i); } }
+                        HorizontalLayout {
+                            padding-left: Theme.space-large;
+                            padding-right: Theme.space-wide;
+                            spacing: Theme.space-large;
+                            VerticalLayout {
+                                alignment: center;
+                                Glyph { name: row.icon; tint: row.alarm ? Theme.red : i == root.at ? Theme.accent : Theme.mute; }
+                            }
+                            Words { text: row.title; color: row.alarm ? Theme.red : Theme.fg; overflow: elide; horizontal-stretch: 1; }
+                            Words { text: row.note; color: Theme.mute; font-size: Theme.text-note; horizontal-alignment: right; overflow: elide; max-width: 240px; }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Words { text: "Nothing that can be done now has that name."; color: Theme.mute; horizontal-alignment: center; }
+            }
+        }
+    }
 }
 
 // What was done, newest first.
@@ -1468,6 +1557,14 @@ export component Files inherits Window {
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
 
+    // Anything that can be done, and what was written to find it.
+    in property <bool> palette-open;
+    in-out property <string> palette-text;
+    in property <[Found]> palette-rows;
+    in property <int> palette-at;
+    out property <float> palette-shown: palette-open ? 1 : 0;
+    animate palette-shown { duration: Motion.move; easing: Curve.usual; }
+
     // What was done, newest first, and which one has the keys.
     in property <bool> past-open;
     in property <[Past]> past-rows;
@@ -1800,6 +1897,14 @@ export component Files inherits Window {
     if !menu-open && menu-shown > 0: Menu {
         still: true;
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
+    }
+
+    if palette-shown > 0: Palette {
+        shown: root.palette-shown;
+        still: !root.palette-open;
+        text <=> root.palette-text;
+        rows: root.palette-rows;
+        at: root.palette-at;
     }
 
     if past-shown > 0: History {

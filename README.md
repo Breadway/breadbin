@@ -97,6 +97,13 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### Find anything
+
+Ctrl+P finds what can be done now by its name, with the key for it, and also
+your own actions and folders: those in the sidebar, where you have been in this
+tab, and the ones in the folder that is shown. In the config file it is
+`palette`.
+
 ### The sidebar
 
 Drag a folder between two places to add it there, or use `pin` in the menu. A

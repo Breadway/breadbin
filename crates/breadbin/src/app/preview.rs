@@ -189,6 +189,10 @@ fn next_hint(app: &mut App) {
     app.path_key(&SharedString::from(Key::DownArrow));
 }
 
+fn drop_key(app: &mut App, key: Key) {
+    app.palette_key(&char::from(key).to_string());
+}
+
 fn close_menu(app: &mut App) {
     app.window.set_menu_open(false);
 }
@@ -452,6 +456,22 @@ const STEPS: &[(&str, &[Beat])] = &[
             }),
             Wait(1600),
             Run(App::stop_naming),
+            Wait(700),
+        ],
+    ),
+    (
+        "Anything that can be done, found by its name",
+        &[
+            Run(|a| a.act(Do::Palette)),
+            Wait(1200),
+            Run(|a| {
+                a.window.set_palette_text("new".into());
+                a.search_palette();
+            }),
+            Wait(900),
+            Run(|a| drop_key(a, Key::DownArrow)),
+            Wait(600),
+            Run(App::hide_palette),
             Wait(700),
         ],
     ),

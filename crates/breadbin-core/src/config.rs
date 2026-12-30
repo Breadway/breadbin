@@ -120,6 +120,8 @@ pub enum Act {
     OnlyHere,
     /// In the sidebar, or not any more.
     Pin,
+    /// Find anything that can be done.
+    Palette,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -281,7 +283,8 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 28] = [
+const KEYS: [(Act, &str); 29] = [
+    (Act::Palette, "Ctrl+P"),
     (Act::Redo, "Ctrl+Y"),
     (Act::Duplicate, "Ctrl+Shift+D"),
     (Act::History, "Ctrl+Shift+Z"),
