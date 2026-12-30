@@ -181,7 +181,7 @@ fn still(path: &Path, size: u32, second: &str) -> Command {
     ffmpeg
 }
 
-fn limited(program: &str) -> Command {
+pub fn limited(program: &str) -> Command {
     let mut command = Command::new("timeout");
     command.args(["10", "nice", program]);
     command

@@ -167,6 +167,72 @@ def control(keys, app):
     shutil.rmtree(TOP + "/past")
     pause(0.6)
 
+    # Related files, with a stand-in for breadsearch
+    for name in ("bread.txt", "dough.txt", "deep/oven.txt", "tax.txt"):
+        write("like/" + name, "about " + name)
+    msg("go", path=TOP + "/like")
+    pause(0.6)
+    entries = lambda: [e["entry"] for e in state()["menu"] or []]
+    menu_before = open(CONFIG).read()
+    with open(CONFIG, "w") as f:
+        f.write('[menu]\nentries = ["open", "related"]\n')
+    pause(1)
+
+    def file_menu():
+        msg("select", paths=[TOP + "/like/bread.txt"])
+        keys.move(400, 130)
+        keys.button(RIGHT, 1)
+        keys.button(RIGHT, 0)
+        pause(0.5)
+        found = entries()
+        keys.tap("esc")
+        pause(0.4)
+        return found
+
+    offered = file_menu()
+    check("without breadsearch it is not offered", "open" in offered and "related" not in offered, offered)
+    questions, answers = [], []
+
+    def breadsearch():
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(os.environ["XDG_RUNTIME_DIR"] + "/breadmill.sock")
+            s.listen(20)
+            while True:
+                client = s.accept()[0]
+                line = client.makefile().readline()
+                if line:
+                    questions.append(json.loads(line))
+                    client.sendall(answers[0].encode())
+                client.close()
+
+    hit = lambda name, score: {"title": name, "path": f"{TOP}/like/{name}", "snippet": "", "score": score}
+    answers.append(json.dumps({"type": "hits", "hits": [hit("bread.txt", 0.98), hit("deep/oven.txt", 0.8), hit("dough.txt", 0.7), hit("deep/oven.txt", 0.69), hit("gone.txt", 0.68), hit("tax.txt", 0.41)]}) + "\n")
+    threading.Thread(target=breadsearch, daemon=True).start()
+    until("breadsearch is there", lambda: os.path.exists(os.environ["XDG_RUNTIME_DIR"] + "/breadmill.sock"), 3)
+    offered = file_menu()
+    check("with it the menu has related files", "related" in offered, offered)
+    with open(CONFIG, "w") as f:
+        f.write(menu_before)
+    pause(1)
+    msg("select", paths=[TOP + "/like/bread.txt"])
+    msg("do", action="related")
+    files = lambda: [os.path.relpath(f["path"], TOP + "/like") for f in msg("list")["data"]]
+    until("they are listed, best first, each once", lambda: files() == ["deep/oven.txt", "dough.txt"], 4)
+    check("it asked with the text of the file", questions and questions[-1]["query"] == "about bread.txt", questions[-1:])
+    shot("related")
+    keys.click(116, 36)
+    until("and up goes back to the file", lambda: at() == TOP + "/like" and state()["selected"] == [TOP + "/like/bread.txt"], 3)
+    answers[0] = json.dumps({"type": "error", "message": "model loading, retry shortly"}) + "\n"
+    msg("related", path=TOP + "/like/bread.txt")
+    until("what is wrong is said", lambda: "model loading" in state()["status"], 4)
+    answers[0] = ""
+    msg("do", action="refresh")
+    until("also when an old one says nothing", lambda: "too old" in state()["status"], 4)
+    msg("go", path=TOP)
+    os.remove(os.environ["XDG_RUNTIME_DIR"] + "/breadmill.sock")
+    shutil.rmtree(TOP + "/like")
+    pause(0.6)
+
     # The shelf
     for name in ("one/a.txt", "one/b.txt", "two/c.txt", "two/a.txt", "to/there.txt"):
         write("shelf/" + name, name)

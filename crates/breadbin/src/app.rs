@@ -87,7 +87,20 @@ enum Location {
     Folder(PathBuf),
     /// What was found below a folder.
     Found(PathBuf, String),
+    /// Files about the same as this one.
+    Like(PathBuf),
     Trash,
+}
+
+impl Location {
+    /// The folder that things are done in from here.
+    fn folder(&self) -> Option<&Path> {
+        match self {
+            Self::Folder(at) | Self::Found(at, _) => Some(at),
+            Self::Like(path) => path.parent(),
+            Self::Trash => None,
+        }
+    }
 }
 
 /// A tab that is not shown now.
@@ -341,20 +354,18 @@ fn find(at: &Path, words: &str, hidden: bool, go_on: &dyn Fn() -> bool) -> Vec<S
             paths.push(path);
         }
     }
-    let shown = |path: PathBuf| {
-        // Where it is says more than its name alone.
-        let name = path
-            .strip_prefix(at)
-            .unwrap_or(&path)
-            .as_os_str()
-            .to_owned();
-        Some(Shown {
-            entry: Entry::read(&path, name).ok()?,
-            path,
-            item: None,
-        })
-    };
-    paths.into_iter().filter_map(shown).collect()
+    paths.into_iter().filter_map(|p| found(p, at)).collect()
+}
+
+/// Something that was found, unless it has gone.
+fn found(path: PathBuf, below: &Path) -> Option<Shown> {
+    // Where it is says more than its name alone.
+    let name = path.strip_prefix(below).unwrap_or(&path).as_os_str();
+    Some(Shown {
+        entry: Entry::read(&path, name.to_owned()).ok()?,
+        path,
+        item: None,
+    })
 }
 
 /// What a window for another program can do. It is no place to delete things.
@@ -767,7 +778,7 @@ impl App {
     fn here(&self) -> Config {
         match &self.at {
             Location::Folder(path) => self.config.in_folder(path, &self.home),
-            Location::Found(..) | Location::Trash => self.config.clone(),
+            Location::Found(..) | Location::Like(_) | Location::Trash => self.config.clone(),
         }
     }
 
@@ -884,7 +895,7 @@ impl App {
                     Do::Forward => !self.forward.is_empty(),
                     Do::Up => match &self.at {
                         Location::Folder(at) => at.parent().is_some(),
-                        at => matches!(at, Location::Found(..)),
+                        at => matches!(at, Location::Found(..) | Location::Like(_)),
                     },
                     _ => true,
                 };
@@ -1100,6 +1111,11 @@ impl App {
                 let title = format!("\u{201c}{words}\u{201d}");
                 (title.into(), at.to_string_lossy())
             }
+            Location::Like(path) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                let title = format!("Like {}", name.to_string_lossy());
+                (title.into(), path.to_string_lossy())
+            }
             Location::Folder(path) => {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 (name.to_string_lossy(), path.to_string_lossy())
@@ -1127,8 +1143,9 @@ impl App {
         // Any search before this one stops.
         self.looking.store(turn, Relaxed);
         let looking = self.looking.clone();
+        let home = self.home.clone();
         thread::spawn(move || {
-            let found = match &at {
+            let all = match &at {
                 Location::Folder(path) => folder::read(path).map(|mut all| {
                     folder::sort(&mut all, &sort);
                     let shown = |entry: Entry| Shown {
@@ -1142,6 +1159,10 @@ impl App {
                     let go_on = || looking.load(Relaxed) == turn;
                     Ok(find(at, words, hidden, &go_on))
                 }
+                Location::Like(path) => match talk::related(path) {
+                    Ok(all) => Ok(all.into_iter().filter_map(|p| found(p, &home)).collect()),
+                    Err(why) => Err(io::Error::other(why)),
+                },
                 Location::Trash => {
                     let items = trash.map(|t| t.list()).unwrap_or_default().into_iter();
                     let shown = |item: Item| {
@@ -1155,7 +1176,7 @@ impl App {
                     Ok(items.filter_map(shown).collect())
                 }
             };
-            later(move |app| app.arrived(turn, found));
+            later(move |app| app.arrived(turn, all));
         });
         if self.all.is_empty() {
             self.fill();
@@ -1427,13 +1448,13 @@ impl App {
             w.set_ready(self.is_ready());
         }
         let empty = match (&self.at, self.find.is_empty()) {
-            (Location::Found(..), _) if self.reading => "Searching\u{2026}",
+            (Location::Found(..) | Location::Like(_), _) if self.reading => "Searching\u{2026}",
             _ if self.reading => "",
             _ if !self.problem.is_empty() => &self.problem,
             (_, false) => "Nothing here has that in its name.",
             _ if !self.filter.is_empty() && !self.all.is_empty() => "Nothing here fits the filter.",
             (Location::Trash, _) => "The trash is empty.",
-            (Location::Found(..), _) => "Nothing was found.",
+            (Location::Found(..) | Location::Like(_), _) => "Nothing was found.",
             _ if !self.all.is_empty() && self.pick.is_some() => "Nothing here is of that kind.",
             _ if !self.all.is_empty() => "Everything in here is hidden.",
             _ => "This folder is empty.",
@@ -1495,6 +1516,10 @@ impl App {
                 .to_string_lossy()
                 .into_owned(),
             Location::Found(_, words) => format!("\u{201c}{words}\u{201d}"),
+            Location::Like(path) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                format!("Like {}", name.to_string_lossy())
+            }
             Location::Trash => "Trash".into(),
         };
         if self.aside {
@@ -1569,9 +1594,8 @@ impl App {
 
     fn search(&mut self, text: &str) {
         let words = text.trim();
-        let at = match &self.at {
-            Location::Folder(at) | Location::Found(at, _) => at.clone(),
-            Location::Trash => return,
+        let Some(at) = self.at.folder().map(Path::to_owned) else {
+            return;
         };
         if !words.is_empty() {
             self.go(Location::Found(at, words.to_owned()), true);
@@ -1588,6 +1612,7 @@ impl App {
         match at {
             Location::Folder(at) => json!({ "path": at }),
             Location::Found(at, words) => json!({ "path": at, "search": words }),
+            Location::Like(path) => json!({ "like": path }),
             Location::Trash => json!({ "trash": true }),
         }
     }
@@ -1715,6 +1740,10 @@ impl App {
                 }
             }
             "search" => self.search(text("text")?),
+            "related" => {
+                let path = path(text("path")?)?;
+                self.go(Location::Like(path), true);
+            }
             "select" => {
                 let wanted = paths("paths")?;
                 let seen = self.seen.iter().map(|i| &self.all[*i].path);
@@ -2019,6 +2048,9 @@ impl App {
                 Do::Pin => !self.to_pin().is_empty(),
                 Do::Filter => !some,
                 Do::Shelve => some,
+                Do::Related => {
+                    chosen.len() == 1 && !chosen[0].entry.folder && talk::has_breadsearch()
+                }
                 Do::Sizes => !some || chosen.len() == 1 && chosen[0].entry.folder,
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
@@ -2184,8 +2216,16 @@ impl App {
                 }
             }
             Do::Up => {
-                if let Location::Found(at, _) = &self.at {
-                    self.go(Location::Folder(at.clone()), true);
+                if let Location::Found(..) | Location::Like(_) = &self.at {
+                    if let Location::Like(path) = &self.at {
+                        self.wanted = path.file_name().map(Into::into);
+                    }
+                    let at = self.at.folder().map(Path::to_owned);
+                    let wanted = self.wanted.take();
+                    if let Some(at) = at {
+                        self.go(Location::Folder(at), true);
+                        self.wanted = wanted;
+                    }
                 } else if let Location::Folder(at) = &self.at
                     && let Some(up) = at.parent()
                 {
@@ -2296,6 +2336,11 @@ impl App {
             Do::Palette => self.show_palette(),
             Do::Sizes => self.show_sizes(),
             Do::Filter => self.turn_filter(),
+            Do::Related => {
+                if let [one] = self.chosen_paths().as_slice() {
+                    self.go(Location::Like(one.clone()), true);
+                }
+            }
             Do::Shelve if self.at != Location::Trash => self.shelve(self.chosen_paths()),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
@@ -2356,10 +2401,7 @@ impl App {
     }
 
     fn launch(&mut self, program: &OsStr, args: &[OsString]) {
-        let folder = match &self.at {
-            Location::Folder(at) | Location::Found(at, _) => at.clone(),
-            Location::Trash => self.home.clone(),
-        };
+        let folder = self.at.folder().unwrap_or(&self.home).to_owned();
         if let Err(error) = launch(program, args, &folder) {
             let name = program.to_string_lossy();
             self.fail(&format!("{name}: {}", work::reason(&error)));
@@ -2523,7 +2565,7 @@ impl App {
         }
         // Nothing here may keep it busy.
         self.on_both(|app| {
-            if matches!(&app.at, Location::Folder(at) | Location::Found(at, _) if disks::is_in(&disk, at)) {
+            if app.at.folder().is_some_and(|at| disks::is_in(&disk, at)) {
                 app.go(Location::Folder(app.home.clone()), true);
             }
         });
@@ -2947,9 +2989,8 @@ impl App {
             .iter()
             .map(|s| (s.path.clone(), s.entry.folder))
             .collect();
-        let here = match &self.at {
-            Location::Folder(at) | Location::Found(at, _) => at.clone(),
-            Location::Trash => return,
+        let Some(here) = self.at.folder().map(Path::to_owned) else {
+            return;
         };
         match kind {
             pick::Kind::Open => match chosen.as_slice() {
@@ -3178,7 +3219,7 @@ impl App {
         let into = match into {
             // Something of another program's is not taken away from it.
             Location::Trash if ours => return self.queue(Job::Trash(from)),
-            Location::Trash | Location::Found(..) => return,
+            Location::Trash | Location::Found(..) | Location::Like(_) => return,
             Location::Folder(into) => into,
         };
         if from.is_empty() || ours && from.iter().all(|p| p.parent() == Some(&into)) {
@@ -3516,7 +3557,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 44] = [
+const ALL: [Do; 45] = [
+    Do::Related,
     Do::Shelve,
     Do::Filter,
     Do::Sizes,

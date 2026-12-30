@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 /// A longer request is not read to its end.
 const MOST: u64 = 4 << 20;
 
+/// Files about something else entirely are at about 0.5.
+const ALIKE: f64 = 0.55;
+
 /// Whoever listens for events.
 static LISTENERS: Mutex<Vec<UnixStream>> = Mutex::new(Vec::new());
 
@@ -189,26 +192,58 @@ pub fn tell(event: &str, data: Value) {
     });
 }
 
-/// Files that breadsearch finds by what they are about.
-pub fn by_meaning(query: &str, below: &Path) -> Vec<PathBuf> {
-    let ask = || -> Option<Value> {
-        let path = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("breadmill.sock");
-        let mut stream = UnixStream::connect(path).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(4))).ok()?;
-        writeln!(
-            stream,
-            "{}",
-            json!({ "type": "query", "query": query, "limit": 30 })
-        )
-        .ok()?;
+fn breadsearch() -> io::Result<UnixStream> {
+    let folder = env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?;
+    UnixStream::connect(PathBuf::from(folder).join("breadmill.sock"))
+}
+
+pub fn has_breadsearch() -> bool {
+    breadsearch().is_ok()
+}
+
+/// Files that breadsearch finds by what they are about, the best first, with
+/// how well each fits. It can name a file several times.
+fn hits(query: &str) -> Result<Vec<(PathBuf, f64)>, String> {
+    let ask = || -> io::Result<String> {
+        let mut stream = breadsearch()?;
+        stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+        let query = json!({ "type": "query", "query": query, "limit": 30 });
+        writeln!(stream, "{query}")?;
         let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).ok()?;
-        serde_json::from_str(&line).ok()
+        BufReader::new(stream).read_line(&mut line)?;
+        Ok(line)
     };
-    let reply = ask().unwrap_or_default();
-    let hits = reply["hits"].as_array().into_iter().flatten();
-    let paths = hits.filter_map(|hit| hit["path"].as_str().map(PathBuf::from));
-    paths.filter(|p| p.starts_with(below)).collect()
+    let reply = ask().map_err(|_| "breadsearch does not answer")?;
+    let reply: Value = serde_json::from_str(&reply)
+        .map_err(|_| "breadsearch gave no answer, it may be too old")?;
+    let Some(all) = reply["hits"].as_array() else {
+        let why = reply["message"].as_str().unwrap_or("it did not work");
+        return Err(format!("breadsearch: {why}"));
+    };
+    let hit = |hit: &Value| {
+        let path = PathBuf::from(hit["path"].as_str()?);
+        Some((path, hit["score"].as_f64().unwrap_or_default()))
+    };
+    Ok(all.iter().filter_map(hit).collect())
+}
+
+pub fn by_meaning(query: &str, below: &Path) -> Vec<PathBuf> {
+    let all = hits(query).unwrap_or_default().into_iter();
+    all.map(|(path, _)| path)
+        .filter(|p| p.starts_with(below))
+        .collect()
+}
+
+/// Files that are about the same as this one.
+pub fn related(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let text = crate::peek::words(path).ok_or("There is no text in it to compare")?;
+    let mut found = Vec::new();
+    for (other, score) in hits(&text)? {
+        if score >= ALIKE && other != path && !found.contains(&other) {
+            found.push(other);
+        }
+    }
+    Ok(found)
 }
 
 /// Answer something that is asked on another thread.

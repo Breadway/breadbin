@@ -148,8 +148,8 @@ impl App {
             return self.join();
         }
         let at = match &self.at {
-            Location::Found(at, _) => Location::Folder(at.clone()),
-            at => at.clone(),
+            Location::Folder(_) | Location::Trash => self.at.clone(),
+            at => Location::Folder(at.folder().unwrap_or(&self.home).to_owned()),
         };
         let half = Half::new(Tab {
             at: at.clone(),

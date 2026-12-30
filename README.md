@@ -97,6 +97,13 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### Related files
+
+When breadsearch runs, the menu of a file can find others that are about the
+same, best first, from everything breadsearch has indexed. It compares the
+start of the text, also in PDF, docx and odt files. In the config file it is
+`related`.
+
 ### The shelf
 
 Ctrl+Shift+S puts what is selected on a shelf at the bottom, and once it is
@@ -197,6 +204,7 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `state`, `list`, `disks` | |
 | `mount`, `eject` | `disk`, from `disks` |
 | `go` | `path`, or `trash:`, and `tab` |
+| `related` | `path`, of a file |
 | `search` | `text`, looks in the folders below too |
 | `select` | `paths` |
 | `do` | `action`, by its name in the config file |
