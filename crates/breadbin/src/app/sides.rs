@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
 };
 
-use breadbin_core::{Kind, filter::Filter};
+use breadbin_core::{Kind, filter::Filter, git::Status};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
 
@@ -35,6 +35,7 @@ pub struct Half {
     anchor: usize,
     find: String,
     filter: Filter,
+    git: Option<Status>,
     pub turn: u64,
     reading: bool,
     fresh: Option<f32>,
@@ -63,6 +64,7 @@ impl Half {
             anchor: 0,
             find: String::new(),
             filter: Filter::default(),
+            git: None,
             turn: 0,
             reading: false,
             fresh: None,
@@ -87,7 +89,7 @@ impl App {
         };
         change_places!(self, half,
             rows at back forward tabs tab looking all seen selected current placed marked
-            anchor find filter turn reading fresh toward wanted problem pictures);
+            anchor find filter git turn reading fresh toward wanted problem pictures);
         self.other = Some(half);
         self.window.set_on_right(!self.window.get_on_right());
     }

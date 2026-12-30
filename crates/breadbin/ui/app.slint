@@ -21,6 +21,8 @@ export struct Row {
     selected: bool,
     faint: bool,
     picture: image,
+    // What git says about it: new, staged, changed, clash, ignored or nothing.
+    mark: string,
     // Where it was before the last change, or -1 if it is new.
     was: int,
 }
@@ -212,6 +214,16 @@ component Spot inherits TouchArea {
     double-clicked => { if (!root.single && !root.finger) { Act.open(root.index); } }
 }
 
+global Marks {
+    public pure function colour(mark: string) -> color {
+        return mark == "changed" ? Theme.amber : mark == "new" ? Theme.green
+            : mark == "staged" ? Theme.accent : mark == "clash" ? Theme.red : Theme.mute;
+    }
+    public pure function label(name: string, mark: string) -> string {
+        return mark == "" ? name : name + ", " + mark;
+    }
+}
+
 component Line inherits Rectangle {
     in property <bool> right;
     in property <Row> file;
@@ -237,7 +249,7 @@ component Line inherits Rectangle {
     init => { Act.need(root.index, root.right); }
     changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
-    accessible-label: file.name;
+    accessible-label: Marks.label(file.name, file.mark);
     accessible-item-index: index;
     accessible-item-selected: file.selected;
     accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
@@ -262,10 +274,17 @@ component Line inherits Rectangle {
                 }
             }
             Words {
+                horizontal-stretch: 1;
                 text: root.file.cells[i];
                 overflow: elide;
-                color: column.id == "name" ? Theme.fg : Theme.mute;
+                color: column.id == "name" && root.file.mark != "ignored" ? Theme.fg : Theme.mute;
                 horizontal-alignment: column.id == "size" ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+            }
+            if column.id == "name" && root.file.mark != "" && root.file.mark != "ignored": Words {
+                horizontal-stretch: 0;
+                text: root.file.mark;
+                color: Marks.colour(root.file.mark);
+                font-size: Theme.text-note;
             }
         }
     }
@@ -296,7 +315,7 @@ component Tile inherits Rectangle {
     init => { Act.need(root.index, root.right); }
     changed file => { Act.need(root.index, root.right); }
     accessible-role: list-item;
-    accessible-label: file.name;
+    accessible-label: Marks.label(file.name, file.mark);
     accessible-item-index: index;
     accessible-item-selected: file.selected;
     accessible-action-default => { Act.use-side(root.right); Act.open(root.index); }
@@ -319,6 +338,15 @@ component Tile inherits Rectangle {
         text: root.file.name;
         overflow: elide;
         horizontal-alignment: center;
+        color: root.file.mark == "ignored" ? Theme.mute : Theme.fg;
+    }
+    if root.file.mark != "" && root.file.mark != "ignored": Rectangle {
+        x: (parent.width + root.icon) / 2 - 5px;
+        y: Theme.space-large - 3px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Marks.colour(root.file.mark);
     }
 }
 
@@ -1645,6 +1673,8 @@ export component Files inherits Window {
     in property <length> row-height: 34px;
     in property <string> empty;
     in property <string> status;
+    // Of the repository that the folder is in.
+    in property <string> branch;
     in property <bool> warn;
     in property <string> job;
     in property <float> part;
@@ -2007,7 +2037,7 @@ export component Files inherits Window {
                         }
                     }
                     x: Theme.space-wide + sin(self.shake * 1080deg) * self.shake * 6px;
-                    width: parent.width - 2 * Theme.space-wide;
+                    width: parent.width - 2 * Theme.space-wide - (root.branch == "" ? 0px : branch-name.width + Theme.space-wide);
                     animate color { duration: Motion.move; }
                     text: root.status;
                     font-size: Theme.text-note;
@@ -2015,6 +2045,16 @@ export component Files inherits Window {
                     overflow: elide;
                     accessible-role: text;
                     accessible-label: root.status;
+                }
+                branch-name := Words {
+                    x: parent.width - self.width - Theme.space-wide;
+                    width: min(self.preferred-width, parent.width / 2);
+                    text: root.branch;
+                    font-size: Theme.text-note;
+                    color: Theme.mute;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: root.branch == "" ? "" : "Branch " + root.branch;
                 }
             }
             low := Toolbar {

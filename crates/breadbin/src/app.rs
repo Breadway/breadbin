@@ -21,7 +21,7 @@ use breadbin_core::{
     disk,
     filter::Filter,
     folder::{self, Entry},
-    make_file, make_folder, make_from, names,
+    git, make_file, make_folder, make_from, names,
     programs::{Program, Programs},
     rename,
 };
@@ -54,6 +54,7 @@ mod palette;
 mod past;
 mod pins;
 pub mod preview;
+mod repo;
 mod rights;
 mod sides;
 mod sizes;
@@ -163,6 +164,9 @@ struct App {
     anchor: usize,
     find: String,
     filter: Filter,
+    /// What git says about this folder, asked for one at a time.
+    git: Option<git::Status>,
+    git_busy: std::sync::Arc<std::sync::Mutex<()>>,
     /// Letters typed to jump to a name, and when.
     jump: (String, Option<std::time::Instant>),
     /// Grows with every read, so that a slow one cannot replace a newer.
@@ -439,6 +443,8 @@ pub fn run(
         anchor: 0,
         find: String::new(),
         filter: Filter::default(),
+        git: None,
+        git_busy: std::sync::Arc::default(),
         jump: (String::new(), None),
         turn: 0,
         reading: false,
@@ -1050,6 +1056,7 @@ impl App {
             self.current = None;
             self.find.clear();
             self.filter = Filter::default();
+            self.forget_git();
             if !self.aside {
                 self.window.set_filter_open(false);
             }
@@ -1192,6 +1199,7 @@ impl App {
         if let Some(side) = self.fresh.take() {
             self.come_in(side);
         }
+        self.ask_git();
     }
 
     fn get(&self, index: usize) -> Option<&Shown> {
@@ -1273,6 +1281,7 @@ impl App {
                 selected: self.selected.contains(shown.path.as_os_str()),
                 faint: shown.entry.hidden || self.cut.contains(&shown.path),
                 picture: self.picture_of(shown).unwrap_or_default(),
+                mark: self.git_word(shown).into(),
                 was,
             }
         });
@@ -1453,6 +1462,7 @@ impl App {
             format!("{} selected{size}", count(chosen.len()))
         };
         w.set_status(status.into());
+        w.set_branch(self.branch().into());
         w.set_warn(!self.config_problem.is_empty() || !self.problem.is_empty());
     }
 
@@ -1604,7 +1614,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "filter": self.filter_state(), "sidebar": self.config.sidebar.items })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "filter": self.filter_state(), "git": self.git_state(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.

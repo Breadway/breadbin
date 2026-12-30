@@ -167,6 +167,50 @@ def control(keys, app):
     shutil.rmtree(TOP + "/past")
     pause(0.6)
 
+    # Git
+    repo = TOP + "/repo"
+    git_env = {**os.environ, **{f"GIT_{who}_{what}": "test@example.org" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
+
+    def git(*args):
+        subprocess.run(["git", "-C", repo, *args], env=git_env, check=True, capture_output=True)
+
+    write("repo/same.txt", "same")
+    write("repo/other.txt", "other")
+    write("repo/sub/in.txt", "in")
+    write("repo/.gitignore", "*.log\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    write("repo/other.txt", "different")
+    write("repo/new.txt", "new")
+    write("repo/x.log", "x")
+    check("elsewhere git says nothing", state()["git"] is None, state()["git"])
+    msg("go", path=repo)
+    said = lambda: (state()["git"] or {}).get("files")
+    until("files in a repository are marked", lambda: said() == {"other.txt": "changed", "new.txt": "new", "x.log": "ignored"}, 5)
+    check("and the branch is known", state()["git"]["branch"] == "main", state()["git"])
+    pause(0.4)
+    shot("git")
+    git("add", "other.txt")
+    until("adding one is noticed", lambda: said()["other.txt"] == "staged", 5)
+    git("commit", "-qm", "second")
+    until("and so is a commit", lambda: said() == {"new.txt": "new", "x.log": "ignored"}, 5)
+    pause(0.8)
+    spent = lambda: sum(int(n) for n in open(f"/proc/{app.pid}/stat").read().rsplit(")", 1)[1].split()[11:13])
+    before = spent()
+    pause(2)
+    check("looking at it does not go in circles", spent() - before <= 1, spent() - before)
+    before = open(CONFIG).read()
+    with open(CONFIG, "w") as f:
+        f.write("git = false\n" + before)
+    until("it can be turned off", lambda: state()["git"] is None, 4)
+    with open(CONFIG, "w") as f:
+        f.write(before)
+    until("and on", lambda: state()["git"], 4)
+    msg("go", path=TOP)
+    shutil.rmtree(repo)
+    pause(0.6)
+
     # Only some files
     os.makedirs(TOP + "/some/folder")
     for name in ("a.txt", "b.png", "c.zip"):
