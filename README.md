@@ -91,6 +91,14 @@ Space shows what is in a file: pictures, PDFs, a still picture of a video, or
 the start of a text. The arrow keys go on to other files meanwhile, Enter opens
 the file, and Space or Escape closes the look. In the config file it is `look`.
 
+### Many names at once
+
+Rename, with more than one thing selected, shows every new name before it is
+given. Find and replace leaves endings alone. The new name can have `{name}`,
+`{date}` for when it last changed, and `{n}` for a number, or `{nnn}` for one
+like 007. Either all of them get their name or none does, nothing is written
+over, and one undo takes it back.
+
 ### Writing a path
 
 `Ctrl+L`, or a click on the path, lets you write where to go. Folders that fit
@@ -122,6 +130,7 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `extract` | `paths`, `into` |
 | `compress` | `paths`, `to` |
 | `rename` | `path`, `name` |
+| `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |
 | `new_folder` | `path` |
 | `answer` | `answer`, one of those in `state`, and `text` or `all` |
 | `subscribe` | prints events as they happen |
@@ -130,7 +139,7 @@ There is no request to delete for good, other than the one that asks. The
 socket is in `$XDG_RUNTIME_DIR/breadbin/`, for its owner only.
 
 The events are `bread.bin.` and `opened`, `copied`, `moved`, `trashed`,
-`erased`, `restored`, `extracted`, `compressed`, `undone`, `ejected` or `action.<word>`.
+`erased`, `renamed`, `restored`, `extracted`, `compressed`, `undone`, `ejected` or `action.<word>`.
 breadd gets them too, once it knows breadbin.
 
 ### Choosing files for other programs

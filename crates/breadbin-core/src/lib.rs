@@ -6,6 +6,7 @@
 //! - The original goes only after its copy is safely on the disk.
 
 pub mod archive;
+pub mod bulk;
 pub mod config;
 pub mod disk;
 pub mod erase;

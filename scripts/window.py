@@ -128,6 +128,56 @@ def control(keys, app):
     pause(0.6)
     check("Ctrl+W closes them", state()["tabs"] == 1 and app.poll() is None, state())
 
+    # Many names
+    for name in ("one.txt", "two.txt", "three.txt", "taken.md"):
+        write("many/" + name, name)
+    msg("go", path=TOP + "/many")
+    pause(0.7)
+    naming = lambda: state()["naming"]
+    three = [f"{TOP}/many/{n}.txt" for n in ("one", "three", "two")]
+    msg("select", paths=three)
+    keys.tap("f2")
+    until("F2 with many shows their names", lambda: naming() and len(naming()["names"]) == 3 and not naming()["ready"], 3)
+    pause(0.4)
+    keys.tap("o")
+    keys.tap("tab")
+    keys.tap("a")
+    until("names are seen before they are given", lambda: naming()["names"] == [["one.txt", "ane.txt", True], ["three.txt", "three.txt", True], ["two.txt", "twa.txt", True]] and naming()["ready"], 3)
+    check("and not given yet", names("many") == ["one.txt", "taken.md", "three.txt", "two.txt"], names("many"))
+    shot("naming")
+    keys.tap("tab")
+    keys.tap("a", CTRL)
+    keys.tap("x")
+    until("clashes are said", lambda: not naming()["ready"] and not any(n[2] for n in naming()["names"]), 3)
+    shot("naming-wrong")
+    keys.tap("\n")
+    pause(0.4)
+    check("and stop it", naming() is not None and "x.txt" not in names("many"), names("many"))
+    keys.tap("esc")
+    pause(0.4)
+    check("Escape changes nothing", naming() is None and names("many") == ["one.txt", "taken.md", "three.txt", "two.txt"], names("many"))
+    HEARD.clear()
+    said = msg("rename_all", paths=three, pattern="{nn} {name}", first=9)
+    until("a script can do it too", lambda: names("many") == ["09 one.txt", "10 three.txt", "11 two.txt", "taken.md"], 3)
+    pause(0.6)
+    check("and breadd hears of it", [h["kind"] for h in HEARD] == ["bread.bin.renamed"], HEARD)
+    keys.tap("z", CTRL)
+    until("one undo takes all of it back", lambda: names("many") == ["one.txt", "taken.md", "three.txt", "two.txt"], 3)
+    pause(0.6)
+    msg("select", paths=three)
+    keys.tap("f2")
+    until("again", lambda: naming() and len(naming()["names"]) == 3, 3)
+    pause(0.4)
+    keys.tap("o")
+    pause(0.3)
+    keys.tap("\n")
+    until("Enter gives them", lambda: names("many") == ["ne.txt", "taken.md", "three.txt", "tw.txt"], 3)
+    pause(0.6)
+    msg("go", path=TOP)
+    import shutil
+    shutil.rmtree(TOP + "/many")
+    pause(0.6)
+
     # A quick look
     from PIL import Image
 
@@ -182,7 +232,6 @@ def control(keys, app):
     os.remove(TOP + "/looks/c d.txt")
     until("one that goes closes it", lambda: look() is None, 3)
     msg("go", path=TOP)
-    import shutil
     shutil.rmtree(TOP + "/looks")
     pause(0.6)
 

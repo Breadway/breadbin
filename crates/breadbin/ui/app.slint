@@ -25,6 +25,14 @@ export struct Row {
     was: int,
 }
 
+// Another name for a file, or what is wrong with it.
+export struct Naming {
+    old: string,
+    new: string,
+    wrong: bool,
+    same: bool,
+}
+
 // One that is not there any more, and where it was.
 export struct Gone {
     row: Row,
@@ -64,6 +72,10 @@ export global Act {
     callback menu-at(length, length);
     callback choose(string);
     callback stop-looking;
+    // Names for many: something was written, give them, or do not.
+    callback name-on;
+    callback give-names;
+    callback stop-naming;
     callback columns(length, length);
     // With a finger: a short touch, and a long one.
     callback tap(int);
@@ -483,6 +495,166 @@ component Question inherits Rectangle {
     }
 }
 
+component Labelled inherits VerticalLayout {
+    in property <string> label;
+    // Or it would take room from the list below it.
+    height: 18px + Theme.space-tight + Theme.size-button;
+    spacing: Theme.space-tight;
+    Words { height: 18px; text: root.label; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
+    @children
+}
+
+// Names for many files at once.
+component Renaming inherits Rectangle {
+    in-out property <string> find;
+    in-out property <string> with;
+    in-out property <string> pattern;
+    in-out property <string> first;
+    in property <[Naming]> rows;
+    in property <string> note;
+    in property <bool> wrong;
+    in property <bool> ready;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
+    changed still => { if (!root.still) { a.take-focus(); } }
+    background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
+    // Nothing below can be reached meanwhile.
+    TouchArea { enabled: !root.still; }
+    Rectangle {
+        width: min(900px, parent.width - 40px);
+        height: min(640px, parent.height - 40px);
+        y: (parent.height - self.height) / 2 + (1 - root.shown) * 40px;
+        transform-scale: 0.88 + 0.12 * root.shown;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: "Rename";
+        VerticalLayout {
+            padding: Theme.space-gutter;
+            spacing: Theme.space-wide;
+            Words { height: 24px; text: "Rename " + root.rows.length + " things"; font-size: Theme.text-heading; }
+            HorizontalLayout {
+                spacing: Theme.space-large;
+                Labelled {
+                    label: "Find";
+                    horizontal-stretch: 1;
+                    a := Field {
+                        text <=> root.find;
+                        still: root.still;
+                        init => { self.take-focus(); }
+                        edited => { Act.name-on(); }
+                        accepted => { Act.give-names(); }
+                        cancelled => { Act.stop-naming(); }
+                        control(key) => {
+                            if (key == Key.Tab) { b.take-focus(); return true; }
+                            if (key == Key.Backtab) { d.take-focus(); return true; }
+                            return false;
+                        }
+                    }
+                }
+                Labelled {
+                    label: "Replace with";
+                    horizontal-stretch: 1;
+                    b := Field {
+                        text <=> root.with;
+                        still: root.still;
+                        edited => { Act.name-on(); }
+                        accepted => { Act.give-names(); }
+                        cancelled => { Act.stop-naming(); }
+                        control(key) => {
+                            if (key == Key.Tab) { c.take-focus(); return true; }
+                            if (key == Key.Backtab) { a.take-focus(); return true; }
+                            return false;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-large;
+                Labelled {
+                    label: "New name: {name}, {date}, and {n} or {nnn} for a number";
+                    horizontal-stretch: 1;
+                    c := Field {
+                        text <=> root.pattern;
+                        still: root.still;
+                        edited => { Act.name-on(); }
+                        accepted => { Act.give-names(); }
+                        cancelled => { Act.stop-naming(); }
+                        control(key) => {
+                            if (key == Key.Tab) { d.take-focus(); return true; }
+                            if (key == Key.Backtab) { b.take-focus(); return true; }
+                            return false;
+                        }
+                    }
+                }
+                Labelled {
+                    label: "First number";
+                    width: 120px;
+                    d := Field {
+                        text <=> root.first;
+                        still: root.still;
+                        edited => { Act.name-on(); }
+                        accepted => { Act.give-names(); }
+                        cancelled => { Act.stop-naming(); }
+                        control(key) => {
+                            if (key == Key.Tab) { a.take-focus(); return true; }
+                            if (key == Key.Backtab) { c.take-focus(); return true; }
+                            return false;
+                        }
+                    }
+                }
+            }
+            names := ListView {
+                vertical-stretch: 1;
+                for row in root.rows: Rectangle {
+                    height: 28px;
+                    width: names.width;
+                    Words {
+                        x: 0;
+                        width: parent.width / 2 - 20px;
+                        height: 100%;
+                        text: row.old;
+                        color: Theme.mute;
+                        overflow: elide;
+                    }
+                    Glyph {
+                        x: parent.width / 2 - 8px;
+                        name: "next";
+                        size: 14px;
+                        tint: row.same ? Theme.clear : row.wrong ? Theme.red : Theme.accent;
+                        animate tint { duration: Motion.fade; }
+                    }
+                    Words {
+                        x: parent.width / 2 + 20px;
+                        width: parent.width / 2 - 32px;
+                        height: 100%;
+                        text: row.new;
+                        color: row.wrong ? Theme.red : row.same ? Theme.mute : Theme.fg;
+                        animate color { duration: Motion.fade; }
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-base;
+                Words {
+                    horizontal-stretch: 1;
+                    text: root.note;
+                    color: root.wrong ? Theme.amber : Theme.mute;
+                    font-size: Theme.text-note;
+                    overflow: elide;
+                }
+                Button { text: "Cancel"; still: root.still; clicked => { Act.stop-naming(); } }
+                Button { text: "Rename"; primary: true; still: root.still; enabled: root.ready; clicked => { Act.give-names(); } }
+            }
+        }
+    }
+}
+
 // What is in a file, above everything but menus and questions.
 component Peek inherits Rectangle {
     in property <string> title;
@@ -817,6 +989,19 @@ export component Files inherits Window {
     in property <int> save-stem;
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
+
+    // Other names for many files.
+    in property <bool> naming-open;
+    in-out property <string> naming-find;
+    in-out property <string> naming-with;
+    in-out property <string> naming-pattern;
+    in-out property <string> naming-first;
+    in property <[Naming]> naming-rows;
+    in property <string> naming-note;
+    in property <bool> naming-wrong;
+    in property <bool> naming-ready;
+    out property <float> naming-shown: naming-open ? 1 : 0;
+    animate naming-shown { duration: Motion.move; easing: Curve.usual; }
 
     // A quick look at a file. The kind is picture, text or icon, or empty
     // while it is being made.
@@ -1255,6 +1440,15 @@ export component Files inherits Window {
     if !menu-open && menu-shown > 0: Menu {
         still: true;
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
+    }
+
+    if naming-shown > 0: Renaming {
+        shown: root.naming-shown;
+        still: !root.naming-open;
+        find <=> root.naming-find; with <=> root.naming-with;
+        pattern <=> root.naming-pattern; first <=> root.naming-first;
+        rows: root.naming-rows; note: root.naming-note;
+        wrong: root.naming-wrong; ready: root.naming-ready;
     }
 
     if asking: Question {
