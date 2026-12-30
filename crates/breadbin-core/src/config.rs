@@ -122,6 +122,8 @@ pub enum Act {
     Pin,
     /// Find anything that can be done.
     Palette,
+    /// What takes up the room.
+    Sizes,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -252,7 +254,7 @@ impl Default for Menu {
         Self {
             entries: vec![
                 Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, CopyAcross, MoveAcross,
-                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath,
+                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath, Sizes,
                 Properties, Columns, OnlyHere, Pin,
             ],
             most: 8,
@@ -283,7 +285,8 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 29] = [
+const KEYS: [(Act, &str); 30] = [
+    (Act::Sizes, "Ctrl+U"),
     (Act::Palette, "Ctrl+P"),
     (Act::Redo, "Ctrl+Y"),
     (Act::Duplicate, "Ctrl+Shift+D"),

@@ -18,7 +18,7 @@ from smoke import CTRL, LEFT, RIGHT, SHIFT, ask, check, shot, until, windows
 
 KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
 KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
-KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "tab": 15, "/": 53, "right": 106, "f3": 61, "home": 102}
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "f2": 60, "del": 111, ".": 52, "end": 107, "tab": 15, "/": 53, "back": 14, "right": 106, "f3": 61, "home": 102}
 smoke.KEYS = KEYS
 TOP = HOME + "/files"
 CONFIG = HOME + "/.config/breadbin/config.toml"
@@ -165,6 +165,37 @@ def control(keys, app):
     pause(0.6)
     msg("go", path=TOP)
     shutil.rmtree(TOP + "/past")
+    pause(0.6)
+
+    # What takes up space
+    os.makedirs(TOP + "/room/large/inside")
+    os.makedirs(TOP + "/room/small")
+    for name, size in (("large/inside/a", 3 << 20), ("large/b", 1 << 20), ("small/c", 1 << 20), ("alone", 2 << 20)):
+        with open(f"{TOP}/room/{name}", "wb") as f:
+            f.write(b"x" * size)
+    msg("go", path=TOP + "/room")
+    pause(0.6)
+    sizes = lambda: state()["sizes"]
+    parts = lambda: [p["name"] for p in sizes()["parts"]]
+    keys.tap("u", CTRL)
+    until("Ctrl+U counts, largest first", lambda: sizes() and not sizes()["counting"] and parts() == ["large", "alone", "small"], 5)
+    check("with all that is in it", 4 << 20 <= sizes()["parts"][0]["bytes"] < 5 << 20 and sizes()["parts"][0]["files"] == 2, sizes())
+    pause(0.4)
+    shot("sizes")
+    keys.tap("\n")
+    until("Enter looks into one", lambda: parts() == ["inside", "b"] and not sizes()["counting"], 3)
+    keys.tap("down")
+    keys.tap("back")
+    pause(0.3)
+    check("Backspace goes back out, to where it was", parts() == ["large", "alone", "small"] and sizes()["at"] == 0, sizes())
+    keys.tap("back")
+    pause(0.2)
+    check("but not further than where it started", sizes()["path"] == TOP + "/room", sizes())
+    keys.tap("down")
+    keys.tap(" ")
+    until("Space shows it among the files", lambda: sizes() is None and state()["selected"] == [TOP + "/room/alone"], 3)
+    msg("go", path=TOP)
+    shutil.rmtree(TOP + "/room")
     pause(0.6)
 
     # Finding anything

@@ -54,6 +54,7 @@ mod pins;
 pub mod preview;
 mod rights;
 mod sides;
+mod sizes;
 
 use face::Face;
 use rights::Rights;
@@ -183,6 +184,7 @@ struct App {
     done: Vec<past::Past>,
     history: past::History,
     palette: palette::Palette,
+    sizes: sizes::Sizes,
     rights: rights::Rights,
     /// The templates in the menu.
     templates: Vec<PathBuf>,
@@ -450,6 +452,7 @@ pub fn run(
         done: Vec::new(),
         history: past::History::default(),
         palette: palette::Palette::default(),
+        sizes: sizes::Sizes::default(),
         rights: rights::Rights::default(),
         templates: Vec::new(),
         watch,
@@ -669,6 +672,10 @@ fn connect(window: &Files) {
     });
     act.on_palette_run(|n| with(|app| app.run_palette(n)));
     act.on_hide_palette(|| with(App::hide_palette));
+    act.on_into_size(|n| with(|app| app.look_into(n as usize)));
+    act.on_out_of_size(|| with(App::out_of_size));
+    act.on_go_to_size(|n| with(|app| app.go_to_size(n as usize)));
+    act.on_hide_sizes(|| with(App::hide_sizes));
     act.on_undo_one(|id| with(|app| app.undo_one(id as u64)));
     act.on_hide_history(|| with(App::hide_history));
     act.on_name_on(|| with(App::name_on));
@@ -1571,7 +1578,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sidebar": self.config.sidebar.items })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.
@@ -1826,6 +1833,10 @@ impl App {
             self.palette_key(text);
             return true;
         }
+        if self.window.get_sizes_open() {
+            self.sizes_key(text);
+            return true;
+        }
         if self.window.get_past_open() {
             self.history_key(text);
             return true;
@@ -1959,6 +1970,7 @@ impl App {
                 Do::EmptyTrash => false,
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 Do::Pin => !self.to_pin().is_empty(),
+                Do::Sizes => !some || chosen.len() == 1 && chosen[0].entry.folder,
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
                 _ => true,
@@ -2220,6 +2232,7 @@ impl App {
             Do::OnlyHere => self.only_here(),
             Do::Pin => self.turn_pin(),
             Do::Palette => self.show_palette(),
+            Do::Sizes => self.show_sizes(),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -3424,7 +3437,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 41] = [
+const ALL: [Do; 42] = [
+    Do::Sizes,
     Do::Palette,
     Do::Pin,
     Do::Redo,

@@ -18,6 +18,7 @@ pub mod programs;
 pub mod transfer;
 pub mod trash;
 pub mod undo;
+pub mod usage;
 
 pub use transfer::{Answer, Clash, Kind, Outcome, Problem, Progress, Trouble, Watcher, transfer};
 pub use trash::{Item, Trash};
