@@ -12,6 +12,7 @@ pub mod disk;
 pub mod erase;
 pub mod filter;
 pub mod folder;
+pub mod git;
 pub mod history;
 pub mod names;
 pub mod pattern;

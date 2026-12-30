@@ -97,6 +97,14 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### Git
+
+In a repository, files say whether they are new, changed, staged or in a clash,
+ignored ones are dimmer, and the branch is at the bottom. A folder says what is
+in it. Nothing is written or fetched, and no program is run that the repository
+itself names, so files that such a program would change can be marked although
+git would not. `git = false` in the config file turns it off.
+
 ### Only some files
 
 Ctrl+Shift+F shows a bar to choose a kind, a size and an age. It lasts until you

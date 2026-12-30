@@ -13,8 +13,9 @@ const SETTLE: Duration = Duration::from_millis(80);
 
 pub struct Watch {
     events: Arc<OwnedFd>,
-    /// For the left and the right side.
-    now: [Option<i32>; 2],
+    /// For the left and the right side, and then for the repository that
+    /// each of them is in.
+    now: [Option<i32>; 4],
 }
 
 impl Watch {
@@ -35,7 +36,7 @@ impl Watch {
         });
         Some(Self {
             events,
-            now: [None; 2],
+            now: [None; 4],
         })
     }
 
@@ -59,11 +60,17 @@ impl Watch {
     /// Watch this folder on one side instead of the one before.
     pub fn follow(&mut self, right: bool, folder: &Path, keep: &[Option<i32>]) {
         let new = self.add(folder);
-        self.change(right, new, keep);
+        self.change(usize::from(right), new, keep);
     }
 
-    fn change(&mut self, right: bool, new: Option<i32>, keep: &[Option<i32>]) {
-        let old = std::mem::replace(&mut self.now[usize::from(right)], new);
+    /// Watch where the repository keeps its own files as well, or not any more.
+    pub fn follow_git(&mut self, right: bool, folder: Option<&Path>, keep: &[Option<i32>]) {
+        let new = folder.and_then(|f| self.add(f));
+        self.change(2 + usize::from(right), new, keep);
+    }
+
+    fn change(&mut self, place: usize, new: Option<i32>, keep: &[Option<i32>]) {
+        let old = std::mem::replace(&mut self.now[place], new);
         if old.is_some() && !self.now.contains(&old) && !keep.contains(&old) {
             let _ = inotify::remove_watch(&*self.events, old.unwrap_or_default());
         }
@@ -73,7 +80,9 @@ impl Watch {
     pub fn only(&mut self, right: bool, keep: &[Option<i32>]) {
         if right {
             self.now.swap(0, 1);
+            self.now.swap(2, 3);
         }
-        self.change(true, None, keep);
+        self.change(1, None, keep);
+        self.change(3, None, keep);
     }
 }

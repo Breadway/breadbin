@@ -220,6 +220,8 @@ pub struct Config {
     /// As in the rest of the desktop if it is left out.
     pub motion: Option<Motion>,
     pub hidden: bool,
+    /// Mark files that git says something about.
+    pub git: bool,
     pub icon_size: u32,
     pub row_height: u32,
     pub columns: Vec<Column>,
@@ -298,6 +300,7 @@ impl Default for Config {
             drop: Dropping::Ask,
             motion: None,
             hidden: false,
+            git: true,
             icon_size: 64,
             row_height: 34,
             columns: vec![Column::Name, Column::Size, Column::Modified],
