@@ -97,6 +97,15 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### New files, copies and permissions
+
+`new_file` makes an empty file, or one like those in your Templates folder.
+Ctrl+Shift+D makes a copy beside a file. Ctrl+Y does again what was undone.
+Properties shows who may read, write and run something, also for many at once,
+and only what you touch there changes. A right click in the trash empties it.
+The names in the config file are `new_file`, `duplicate`, `redo` and
+`empty_trash`.
+
 ### Two sides
 
 F3 shows a second folder beside the first, and one again. Each side has its own
@@ -143,6 +152,8 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `extract` | `paths`, `into` |
 | `compress` | `paths`, `to` |
 | `rename` | `path`, `name` |
+| `new_file` | `path` |
+| `allow` | `paths`, `mode`, such as `644` |
 | `history` | |
 | `undo` | `id`, from `history` |
 | `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |

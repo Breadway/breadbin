@@ -13,11 +13,11 @@ use std::{
 };
 
 use breadbin_core::{
-    Answer, Clash, Item, Kind, Problem, Progress, Step, Trash, Trouble, Watcher,
+    Answer, Clash, Item, Kind, Problem, Progress, Step, Trash, Trouble, Watcher, allow,
     archive::{compress, extract},
     bulk::rename_all,
     erase::erase,
-    transfer, undo,
+    reverse, transfer,
 };
 
 use serde_json::{Value, json};
@@ -38,7 +38,11 @@ pub enum Job {
     EraseItems(Vec<Item>),
     Extract(Vec<PathBuf>, PathBuf),
     Compress(Vec<PathBuf>, PathBuf),
+    /// Who may read, write and run each.
+    Allow(Vec<(PathBuf, u32)>),
     Undo(Vec<Step>),
+    /// What was done to undo something, to be undone in turn.
+    Redo(Vec<Step>),
 }
 
 impl Job {
@@ -64,7 +68,12 @@ impl Job {
             Self::Restore(all) => ("restored", json!({ "paths": from(all) })),
             Self::Extract(all, into) => ("extracted", json!({ "paths": all, "into": into })),
             Self::Compress(all, to) => ("compressed", json!({ "paths": all, "to": to })),
+            Self::Allow(all) => {
+                let paths: Vec<_> = all.iter().map(|(p, _)| p).collect();
+                ("allowed", json!({ "paths": paths }))
+            }
             Self::Undo(_) => ("undone", json!({})),
+            Self::Redo(_) => ("redone", json!({})),
         }
     }
 
@@ -80,7 +89,9 @@ impl Job {
             Self::Restore(_) => "Putting back",
             Self::Extract(..) => "Extracting",
             Self::Compress(..) => "Compressing",
+            Self::Allow(_) => "Changing permissions",
             Self::Undo(_) => "Undoing",
+            Self::Redo(_) => "Doing again",
         }
     }
 }
@@ -225,7 +236,7 @@ pub fn start(job: Job, trash: Trash, tell: impl Fn(Said) + Send + 'static) -> Ru
             for_folders: None,
             for_trouble: None,
         };
-        let undone = matches!(job, Job::Undo(_));
+        let undone = matches!(job, Job::Undo(_) | Job::Redo(_));
         let (steps, problems) = run(job, &trash, &mut by);
         tell(Said::Done {
             steps,
@@ -305,6 +316,7 @@ fn run(job: Job, trash: &Trash, by: &mut Asker) -> (Vec<Step>, Vec<Problem>) {
                 Err(error) => (Vec::new(), vec![Problem::new(&to, error)]),
             }
         }
-        Job::Undo(steps) => (Vec::new(), undo(&steps, trash)),
+        Job::Allow(all) => each(all, by, |(p, _)| p, |(p, m)| allow(p, *m).map(Some)),
+        Job::Undo(steps) | Job::Redo(steps) => reverse(&steps, trash),
     }
 }

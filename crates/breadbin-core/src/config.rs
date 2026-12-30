@@ -90,6 +90,10 @@ pub enum Act {
     CopyAcross,
     MoveAcross,
     NewFolder,
+    NewFile,
+    /// A copy beside it.
+    Duplicate,
+    EmptyTrash,
     Cut,
     Copy,
     Paste,
@@ -97,6 +101,7 @@ pub enum Act {
     Trash,
     Erase,
     Undo,
+    Redo,
     /// Everything that was done, to undo any of it.
     History,
     SelectAll,
@@ -242,9 +247,9 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, CopyAcross, MoveAcross, NewFolder,
-                Rename, Trash, Extract, Compress, Terminal, CopyPath, Properties, Columns,
-                OnlyHere,
+                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, CopyAcross, MoveAcross,
+                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath,
+                Properties, Columns, OnlyHere,
             ],
             most: 8,
         }
@@ -274,7 +279,9 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 26] = [
+const KEYS: [(Act, &str); 28] = [
+    (Act::Redo, "Ctrl+Y"),
+    (Act::Duplicate, "Ctrl+Shift+D"),
     (Act::History, "Ctrl+Shift+Z"),
     (Act::Split, "F3"),
     (Act::OtherSide, "Tab"),

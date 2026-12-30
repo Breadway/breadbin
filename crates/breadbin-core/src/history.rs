@@ -50,7 +50,7 @@ pub enum Why {
 
 fn results(step: &Step) -> Option<&Path> {
     match step {
-        Step::Made(path) | Step::Moved { to: path, .. } => Some(path),
+        Step::Made(path) | Step::Moved { to: path, .. } | Step::Allowed { path, .. } => Some(path),
         Step::Trashed(item) => Some(&item.file),
         Step::Emptied { .. } => None,
     }
@@ -58,7 +58,7 @@ fn results(step: &Step) -> Option<&Path> {
 
 fn touched(step: &Step) -> Vec<&Path> {
     match step {
-        Step::Made(path) => vec![path],
+        Step::Made(path) | Step::Allowed { path, .. } => vec![path],
         Step::Moved { from, to } => vec![from, to],
         Step::Trashed(item) => vec![&item.from, &item.file],
         Step::Emptied { folder, .. } => vec![folder],
@@ -104,10 +104,13 @@ impl Done {
                     Some(false) => return Err(Why::Gone),
                     None => check_mark(step, path, *mark)?,
                 }
+                if matches!(step, Step::Allowed { .. }) {
+                    continue;
+                }
                 then.insert(path, false);
             }
             let back = match step {
-                Step::Made(_) => continue,
+                Step::Made(_) | Step::Allowed { .. } => continue,
                 Step::Moved { from, .. } => from,
                 Step::Trashed(item) => &item.from,
                 Step::Emptied { folder, .. } => folder,

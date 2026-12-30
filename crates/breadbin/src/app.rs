@@ -20,7 +20,7 @@ use breadbin_core::{
     config::{self, Act as Do, Click, Column as Col, Config, Dropping, Place as Side, View},
     disk,
     folder::{self, Entry},
-    make_folder, names,
+    make_file, make_folder, make_from, names,
     programs::{Program, Programs},
     rename,
 };
@@ -50,9 +50,11 @@ mod looking;
 mod naming;
 mod past;
 pub mod preview;
+mod rights;
 mod sides;
 
 use face::Face;
+use rights::Rights;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -105,6 +107,10 @@ struct Shown {
 enum Asked {
     Rename(PathBuf),
     NewFolder(PathBuf),
+    /// Empty, or like this one.
+    NewFile(PathBuf, Option<PathBuf>),
+    /// Properties, with permissions that can be changed.
+    Rights,
     /// Save over this, for another program.
     Over(PathBuf),
     Compress(Vec<PathBuf>, PathBuf),
@@ -174,6 +180,9 @@ struct App {
     closing: bool,
     done: Vec<past::Past>,
     history: past::History,
+    rights: rights::Rights,
+    /// The templates in the menu.
+    templates: Vec<PathBuf>,
     watch: Option<Watch>,
     always: Vec<Option<i32>>,
     /// Knead tells the colours, so the wallpaper's are not needed.
@@ -437,6 +446,8 @@ pub fn run(
         closing: false,
         done: Vec::new(),
         history: past::History::default(),
+        rights: rights::Rights::default(),
+        templates: Vec::new(),
         watch,
         always: Vec::new(),
         knead: false,
@@ -652,6 +663,7 @@ fn connect(window: &Files) {
         with(|app| done = app.path_key(&text));
         done
     });
+    act.on_turn_right(|n| with(|app| app.turn_right(n as usize)));
     act.on_undo_one(|id| with(|app| app.undo_one(id as u64)));
     act.on_hide_history(|| with(App::hide_history));
     act.on_name_on(|| with(App::name_on));
@@ -1529,7 +1541,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len() })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights() })
     }
 
     /// Answer a script.
@@ -1673,6 +1685,19 @@ impl App {
                 let step = make_folder(&at).map_err(|e| work::reason(&e))?;
                 self.keep_done("made", &json!({ "paths": [at] }), vec![step]);
                 self.on_both(Self::read);
+            }
+            "new_file" => {
+                let at = path(text("path")?)?;
+                let step = make_file(&at).map_err(|e| work::reason(&e))?;
+                self.keep_done("made", &json!({ "paths": [at] }), vec![step]);
+                self.on_both(Self::read);
+            }
+            "allow" => {
+                let mode = u32::from_str_radix(text("mode")?, 8).ok();
+                let mode = mode.filter(|m| *m <= 0o777);
+                let mode = mode.ok_or("mode has to be like 644")?;
+                let all = paths("paths")?.into_iter().map(|p| (p, mode));
+                self.queue(Job::Allow(all.collect()));
             }
             "history" => return Ok(self.history_list()),
             "undo" => {
@@ -1876,6 +1901,11 @@ impl App {
                     icon: "x".into(),
                     ..alarm("erase", "Delete for good")
                 });
+            } else if !self.all.is_empty() {
+                entries.push(Choice {
+                    icon: "x".into(),
+                    ..alarm("empty_trash", "Empty the trash")
+                });
             }
         } else {
             let fits = |act: &Do| match act {
@@ -1887,6 +1917,10 @@ impl App {
                 Do::Compress => some && matches!(self.at, Location::Folder(_)),
                 Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
                 Do::Extract => some && chosen.iter().all(|s| archive::is_archive(&s.path)),
+                Do::Duplicate => some && matches!(self.at, Location::Folder(_)),
+                Do::NewFile => !some && matches!(self.at, Location::Folder(_)),
+                Do::Redo => !some && self.can_redo() > 0,
+                Do::EmptyTrash => false,
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
@@ -1972,6 +2006,13 @@ impl App {
                     let args = ["mime".into(), kind.into(), program.id.clone().into()];
                     self.launch(OsStr::new("gio"), &args);
                     self.run(&format!("with:{n}"));
+                }
+            }
+            ("template", "") => self.name_file(None),
+            ("template", n) => {
+                let chosen = n.parse().ok().and_then(|n: usize| self.templates.get(n));
+                if let Some(template) = chosen.cloned() {
+                    self.name_file(Some(template));
                 }
             }
             ("columns", id) => self.choose_columns(Some(id)),
@@ -2140,7 +2181,16 @@ impl App {
             Do::Undo => {
                 self.undo_last();
             }
+            Do::Redo => self.redo(),
             Do::History => self.show_history(),
+            Do::NewFile => self.new_file(),
+            Do::Duplicate => {
+                if let Location::Folder(into) = self.at.clone() {
+                    let (kind, from) = (Kind::Copy, self.chosen_paths());
+                    self.queue(Job::Transfer { kind, from, into });
+                }
+            }
+            Do::EmptyTrash => self.empty_trash(),
             Do::SelectAll if self.pick.as_ref().is_some_and(|p| !p.many) => {}
             Do::SelectAll => {
                 let all = self.seen.iter().map(|i| self.all[*i].path.clone().into());
@@ -2386,8 +2436,12 @@ impl App {
         if let (true, Location::Folder(at)) = (paths.is_empty(), &self.at) {
             paths.push(at.clone());
         }
-        let [path] = paths.as_slice() else {
-            return self.fail("Choose one thing to see its properties");
+        // Not in the trash, or while choosing for another program.
+        let may = self.at != Location::Trash && self.pick.is_none();
+        let path = match paths.as_slice() {
+            [] => return,
+            [path] => path,
+            _ => return self.properties_of_many(may),
         };
         let path = path.clone();
         let name = path.file_name().unwrap_or(path.as_os_str()).to_owned();
@@ -2430,13 +2484,16 @@ impl App {
             false,
             choices,
         );
+        if may {
+            self.offer_rights(Rights::of([(&path, &entry)]));
+        }
         if entry.folder {
             // Counted meanwhile, which can take a while.
             thread::spawn(move || {
                 let (files, bytes) = folder::measure(&path);
                 later(move |app| {
                     let same = app.window.get_ask_title() == title;
-                    if same && matches!(app.asked, Some(Asked::Close)) {
+                    if same && matches!(app.asked, Some(Asked::Close | Asked::Rights)) {
                         let inside = format!("Inside: {files} files, {}", show::size(bytes));
                         let text = format!("{}\n{inside}", app.window.get_ask_text());
                         app.window.set_ask_text(text.into());
@@ -2444,6 +2501,106 @@ impl App {
                 });
             });
         }
+    }
+
+    fn properties_of_many(&mut self, may: bool) {
+        let chosen = self.chosen();
+        let folders = chosen.iter().filter(|s| s.entry.folder).count();
+        let bytes = chosen.iter().map(|s| s.entry.size).sum();
+        let title = format!("{} things", chosen.len());
+        let text = match (folders, chosen.len() - folders) {
+            (0, _) => format!("Size: {}", show::size(bytes)),
+            (n, 0) => format!("Folders: {n}"),
+            (n, files) => format!("Folders: {n}\nFiles: {files}, {}", show::size(bytes)),
+        };
+        let rights = Rights::of(chosen.iter().map(|s| (&s.path, &s.entry)));
+        let choices = vec![primary("stay", "Close")];
+        self.ask(Asked::Close, &title, &text, None, false, choices);
+        if may {
+            self.offer_rights(rights);
+        }
+    }
+
+    /// Empty, or like one of the templates if there are any.
+    fn new_file(&mut self) {
+        let folder = self.templates_folder();
+        let read = folder.and_then(|f| Some((folder::read(&f).ok()?, f)));
+        let (mut all, at) = read.unwrap_or_default();
+        all.retain(|e| !e.folder && !e.hidden && !e.broken);
+        folder::sort(&mut all, &config::Sort::default());
+        // A menu has only so much room.
+        all.truncate(20);
+        if all.is_empty() || !matches!(self.at, Location::Folder(_)) {
+            return self.name_file(None);
+        }
+        let mut entries = vec![Choice {
+            icon: "note".into(),
+            ..choice("template:", "Empty file")
+        }];
+        entries.extend(all.iter().enumerate().map(|(n, e)| Choice {
+            icon: show::icon(e).into(),
+            ..choice(&format!("template:{n}"), &e.name.to_string_lossy())
+        }));
+        self.templates = all.into_iter().map(|e| at.join(e.name)).collect();
+        self.window.set_menu(list(entries));
+        self.window.set_menu_open(true);
+    }
+
+    fn templates_folder(&self) -> Option<PathBuf> {
+        let base = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let base = base.unwrap_or_else(|| self.home.join(".config"));
+        let dirs = fs::read_to_string(base.join("user-dirs.dirs")).unwrap_or_default();
+        let line = dirs
+            .lines()
+            .find_map(|l| l.strip_prefix("XDG_TEMPLATES_DIR="));
+        let path = match line.map(|l| l.trim_matches('"')) {
+            Some(path) => match path.strip_prefix("$HOME") {
+                Some(rest) => self.home.join(rest.trim_start_matches('/')),
+                None => path.into(),
+            },
+            None => self.home.join("Templates"),
+        };
+        // Set to the home folder, it means that there is none.
+        Some(path).filter(|p| p.components().ne(self.home.components()))
+    }
+
+    fn name_file(&mut self, template: Option<PathBuf>) {
+        let Location::Folder(at) = self.at.clone() else {
+            return;
+        };
+        let name = template.as_deref().and_then(Path::file_name);
+        let name = name.map_or("New file".into(), |n| n.to_string_lossy().into_owned());
+        let stem = Path::new(&name).file_stem().map_or(0, OsStr::len) as i32;
+        let choices = vec![primary("ok", "Make it"), choice("", "Cancel")];
+        let about = Asked::NewFile(at, template);
+        self.ask(about, "New file", "", Some((name, stem)), false, choices);
+    }
+
+    /// Ask first, about exactly what is in it now.
+    fn empty_trash(&mut self) {
+        let Some(trash) = self.trash.clone().filter(|_| self.pick.is_none()) else {
+            return;
+        };
+        thread::spawn(move || {
+            let items = trash.list();
+            later(move |app| {
+                if items.is_empty() {
+                    return app.fail("The trash is empty");
+                }
+                let what = match items.len() {
+                    1 => "1 thing in the trash".to_owned(),
+                    n => format!("all {n} things in the trash"),
+                };
+                app.ask(
+                    Asked::Erase(Job::EraseItems(items)),
+                    &format!("Delete {what} for good?"),
+                    "This cannot be undone.",
+                    None,
+                    false,
+                    vec![choice("", "Keep"), alarm("ok", "Delete for good")],
+                );
+            });
+        });
     }
 
     fn run_own(&mut self, n: usize) {
@@ -2914,7 +3071,8 @@ impl App {
             Job::Extract(all, _) | Job::Compress(all, _) => all.is_empty(),
             Job::Restore(all) | Job::EraseItems(all) => all.is_empty(),
             Job::Rename(all) => all.is_empty(),
-            Job::Undo(_) => false,
+            Job::Allow(all) => all.is_empty(),
+            Job::Undo(_) | Job::Redo(_) => false,
         };
         if !nothing {
             self.jobs.push_back(job);
@@ -2967,7 +3125,9 @@ impl App {
                 self.window.set_job("".into());
                 let (event, mut data) = std::mem::take(&mut self.about);
                 data["problems"] = json!(problems.len());
-                if !undone {
+                if undone {
+                    self.turned(steps);
+                } else {
                     self.keep_done(event, &data, steps);
                 }
                 talk::tell(event, data);
@@ -3089,6 +3249,7 @@ impl App {
         w.set_ask_name(name.into());
         w.set_ask_stem(stem);
         w.set_ask_many(many);
+        w.set_ask_rights(ModelRc::default());
         w.set_ask_choices(list(choices));
         w.set_asking(true);
         if !w.get_ask_field() {
@@ -3155,6 +3316,30 @@ impl App {
                 self.wanted = Some(text.into());
                 return self.queue(Job::Compress(all, at.join(text)));
             }
+            Asked::Rights => return self.give_rights(),
+            Asked::NewFile(at, None) => match names::check(OsStr::new(text)) {
+                Ok(()) => make_file(&at.join(text)),
+                Err(e) => Err(e),
+            },
+            Asked::NewFile(at, Some(template)) => {
+                if let Err(error) = names::check(OsStr::new(text)) {
+                    return self.fail(&work::reason(&error));
+                }
+                let text = text.to_owned();
+                // It could be a big one.
+                thread::spawn(move || {
+                    let made = make_from(&template, &at.join(&text));
+                    later(move |app| match made {
+                        Ok(step) => {
+                            app.wanted = Some(OsString::from(&text));
+                            app.keep_done("made", &json!({ "paths": [text] }), vec![step]);
+                            app.on_both(Self::read);
+                        }
+                        Err(error) => app.fail(&work::reason(&error)),
+                    });
+                });
+                return;
+            }
             Asked::NewFolder(at) => match names::check(OsStr::new(text)) {
                 Ok(()) => make_folder(&at.join(text)),
                 Err(e) => Err(e),
@@ -3180,7 +3365,11 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 35] = [
+const ALL: [Do; 39] = [
+    Do::Redo,
+    Do::NewFile,
+    Do::Duplicate,
+    Do::EmptyTrash,
     Do::History,
     Do::Split,
     Do::OtherSide,

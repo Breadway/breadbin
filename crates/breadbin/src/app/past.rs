@@ -31,6 +31,10 @@ pub struct History {
     turn: Arc<AtomicU64>,
     /// Newest first, each with why it cannot be taken back, if so.
     known: Vec<(u64, Option<String>)>,
+    /// What was undone, the last one at the end, until something else is done.
+    undone: Vec<Past>,
+    /// What is being undone, or done again.
+    turning: Option<(Past, bool)>,
     at: usize,
 }
 
@@ -56,6 +60,7 @@ fn title(event: &str, data: &Value) -> (&'static str, String) {
         ("compressed", Some(to)) => ("box", format!("Compressed {what} as {to}")),
         ("renamed", Some(to)) => ("pen", format!("Renamed {what} to {to}")),
         ("renamed", None) => ("pen", format!("Renamed {what}")),
+        ("allowed", _) => ("gear", format!("Changed permissions of {what}")),
         ("made", _) => ("folder", format!("Made {what}")),
         _ => ("undo", what),
     }
@@ -88,22 +93,78 @@ impl App {
         if steps.is_empty() {
             return;
         }
-        self.history.last += 1;
         let (icon, title) = title(event, data);
-        self.done.push(Past {
+        self.history.undone.clear();
+        let past = self.past(icon, title, steps);
+        self.done.push(past);
+        self.look_back();
+    }
+
+    fn past(&mut self, icon: &'static str, title: String, steps: Vec<Step>) -> Past {
+        self.history.last += 1;
+        Past {
             done: Arc::new(Done::new(self.history.last, steps)),
             icon,
             title,
+        }
+    }
+
+    /// Something was undone or done again, by these steps.
+    pub(super) fn turned(&mut self, steps: Vec<Step>) {
+        let Some((past, again)) = self.history.turning.take() else {
+            return;
+        };
+        if !steps.is_empty() {
+            let past = self.past(past.icon, past.title, steps);
+            if again {
+                self.done.push(past);
+            } else {
+                self.history.undone.push(past);
+            }
+        }
+        self.look_back();
+    }
+
+    fn turn(&mut self, past: Past, again: bool) {
+        let steps = past.done.steps.clone();
+        self.history.turning = Some((past, again));
+        self.queue(if again {
+            Job::Redo(steps)
+        } else {
+            Job::Undo(steps)
         });
         self.look_back();
+    }
+
+    pub(super) fn can_redo(&self) -> usize {
+        self.history.undone.len()
+    }
+
+    pub(super) fn redo(&mut self) {
+        let Some(last) = self.history.undone.last().cloned() else {
+            return;
+        };
+        thread::spawn(move || {
+            let why = look(std::slice::from_ref(&last)).pop().and_then(|(_, w)| w);
+            later(move |app| {
+                let now = app.history.undone.last().map(|p| p.done.id);
+                if app.running.is_some() || now != Some(last.done.id) {
+                    return;
+                }
+                if let Some(why) = why {
+                    return app.fail(&why);
+                }
+                app.history.undone.pop();
+                app.turn(last, true);
+            });
+        });
     }
 
     pub(super) fn undo_last(&mut self) {
         if self.running.is_none()
             && let Some(last) = self.done.pop()
         {
-            self.queue(Job::Undo(last.done.steps.clone()));
-            self.look_back();
+            self.turn(last, false);
         }
     }
 
@@ -176,8 +237,7 @@ impl App {
                 }
                 if let Some(at) = app.done.iter().position(|p| p.done.id == id) {
                     let past = app.done.remove(at);
-                    app.queue(Job::Undo(past.done.steps.clone()));
-                    app.look_back();
+                    app.turn(past, false);
                 }
             });
         });
