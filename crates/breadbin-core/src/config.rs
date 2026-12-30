@@ -129,6 +129,8 @@ pub enum Act {
     Sizes,
     /// Only some kinds, sizes or ages.
     Filter,
+    /// Collect it with others, to copy or move them together.
+    Shelve,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -283,9 +285,9 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, CopyAcross, MoveAcross,
-                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath, Filter,
-                Sizes, Properties, Columns, OnlyHere, Pin,
+                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, Shelve, CopyAcross,
+                MoveAcross, NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal,
+                CopyPath, Filter, Sizes, Properties, Columns, OnlyHere, Pin,
             ],
             most: 8,
         }
@@ -317,7 +319,8 @@ impl Default for Config {
     }
 }
 
-const KEYS: [(Act, &str); 31] = [
+const KEYS: [(Act, &str); 32] = [
+    (Act::Shelve, "Ctrl+Shift+S"),
     (Act::Filter, "Ctrl+Shift+F"),
     (Act::Sizes, "Ctrl+U"),
     (Act::Palette, "Ctrl+P"),

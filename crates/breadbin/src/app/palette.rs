@@ -56,7 +56,7 @@ impl App {
                 Do::Back => !self.back.is_empty(),
                 Do::Forward => !self.forward.is_empty(),
                 Do::Up => !trash,
-                Do::Open | Do::Cut | Do::Copy | Do::Rename => some && !trash,
+                Do::Open | Do::Cut | Do::Copy | Do::Rename | Do::Shelve => some && !trash,
                 Do::Trash | Do::Erase => some,
                 Do::OpenWith => some && !trash && chosen.iter().all(|s| !s.entry.folder),
                 Do::Look => self.current.is_some(),

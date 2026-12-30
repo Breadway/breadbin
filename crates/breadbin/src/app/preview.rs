@@ -445,6 +445,17 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "The shelf slides in for files that are collected",
+        &[
+            Run(|a| select_and(a, "rye.txt", Do::Shelve)),
+            Wait(900),
+            Run(|a| select_and(a, "ciabatta.txt", Do::Shelve)),
+            Wait(1100),
+            Run(App::clear_shelf),
+            Wait(700),
+        ],
+    ),
+    (
         "A question comes up, and goes",
         &[
             Run(|a| select_and(a, "rye.txt", Do::Rename)),
