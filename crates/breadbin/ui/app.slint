@@ -1683,6 +1683,12 @@ export component Files inherits Window {
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
 
+    // The filter in words, each empty if it leaves nothing out.
+    in-out property <bool> filter-open;
+    in property <string> filter-kind;
+    in property <string> filter-size;
+    in property <string> filter-age;
+
     // What takes up room, largest first.
     in property <bool> sizes-open;
     in property <string> sizes-path;
@@ -1837,6 +1843,36 @@ export component Files inherits Window {
                                     Glyph { name: "x"; size: 12px; tint: Theme.mute; }
                                 }
                             }
+                        }
+                    }
+                    // What is left out, while there is a filter.
+                    Rectangle {
+                        height: root.filter-open ? 42px : 0px;
+                        animate height { duration: Motion.move; easing: ease-out; }
+                        visible: self.height > 0px;
+                        clip: true;
+                        HorizontalLayout {
+                            y: 0;
+                            height: 38px;
+                            padding: 2px;
+                            padding-left: Theme.space-base;
+                            padding-right: Theme.space-base;
+                            spacing: Theme.space-tight;
+                            for part[i] in [
+                                { id: "filter_kind:", usual: "Any kind", now: root.filter-kind },
+                                { id: "filter_size:", usual: "Any size", now: root.filter-size },
+                                { id: "filter_age:", usual: "Any time", now: root.filter-age },
+                            ]: Button {
+                                text: part.now == "" ? part.usual : part.now;
+                                primary: part.now != "";
+                                clicked => {
+                                    Act.menu-at(self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+                                    Act.run(part.id);
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { icon: "pin"; text: "Keep"; enabled: root.filter-kind != "" || root.filter-size != "" || root.filter-age != ""; clicked => { Act.run("filter_keep"); } }
+                            Button { icon: "x"; label: "Show everything"; clicked => { Act.run("filter"); } }
                         }
                     }
                     Rectangle {

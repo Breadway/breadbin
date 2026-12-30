@@ -8,9 +8,12 @@ use std::{
 
 use serde::Deserialize;
 pub use toml_edit::{Array, InlineTable, Value};
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::disk::{self, discard, part_in};
+use crate::{
+    disk::{self, discard, part_in},
+    filter::{self, Filter},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,6 +127,8 @@ pub enum Act {
     Palette,
     /// What takes up the room.
     Sizes,
+    /// Only some kinds, sizes or ages.
+    Filter,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -174,6 +179,27 @@ pub struct Own {
     pub endings: Vec<String>,
 }
 
+/// A filter that is kept, for the sidebar as `filter:` and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Saved {
+    pub name: String,
+    pub folder: String,
+    pub kind: Option<filter::Sort>,
+    pub size: Option<filter::Size>,
+    pub changed: Option<filter::Age>,
+}
+
+impl Saved {
+    pub fn filter(&self) -> Filter {
+        Filter {
+            kind: self.kind,
+            size: self.size,
+            changed: self.changed,
+        }
+    }
+}
+
 /// What is different in one folder.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -204,6 +230,8 @@ pub struct Config {
     pub menu: Menu,
     #[serde(rename = "action")]
     pub actions: Vec<Own>,
+    #[serde(rename = "filter")]
+    pub filters: Vec<Saved>,
     /// On top of the usual ones. An empty list leaves an action without a key.
     pub keys: BTreeMap<Act, Vec<String>>,
     #[serde(rename = "folder")]
@@ -254,8 +282,8 @@ impl Default for Menu {
         Self {
             entries: vec![
                 Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, CopyAcross, MoveAcross,
-                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath, Sizes,
-                Properties, Columns, OnlyHere, Pin,
+                NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal, CopyPath, Filter,
+                Sizes, Properties, Columns, OnlyHere, Pin,
             ],
             most: 8,
         }
@@ -279,13 +307,15 @@ impl Default for Config {
             sidebar: Sidebar::default(),
             menu: Menu::default(),
             actions: Vec::new(),
+            filters: Vec::new(),
             keys: BTreeMap::new(),
             folders: BTreeMap::new(),
         }
     }
 }
 
-const KEYS: [(Act, &str); 30] = [
+const KEYS: [(Act, &str); 31] = [
+    (Act::Filter, "Ctrl+Shift+F"),
     (Act::Sizes, "Ctrl+U"),
     (Act::Palette, "Ctrl+P"),
     (Act::Redo, "Ctrl+Y"),
@@ -378,6 +408,14 @@ impl Config {
                 _ => {}
             }
         }
+        for (n, saved) in self.filters.iter().enumerate() {
+            if saved.name.trim().is_empty() {
+                return Err("filter: a name cannot be empty".into());
+            }
+            if self.filters[..n].iter().any(|f| f.name == saved.name) {
+                return Err(format!("filter: there are two called {:?}", saved.name));
+            }
+        }
         let mut taken = BTreeMap::new();
         for (act, key) in self.all_keys() {
             if let Some(other) = taken.insert(key.to_lowercase(), act) {
@@ -445,6 +483,47 @@ pub fn change(text: &str, path: &[&str], value: impl Into<Value>) -> Result<Stri
     let text = file.to_string();
     Config::parse(&text)?;
     Ok(text)
+}
+
+/// Keep a filter, after the others.
+pub fn add_filter(text: &str, saved: &Saved) -> Result<String, String> {
+    let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let mut new = Table::new();
+    let parts = [
+        ("name", Some(saved.name.as_str())),
+        ("folder", Some(saved.folder.as_str())),
+        ("kind", saved.kind.map(filter::Sort::id)),
+        ("size", saved.size.map(filter::Size::id)),
+        ("changed", saved.changed.map(filter::Age::id)),
+    ];
+    for (key, part) in parts {
+        if let Some(part) = part {
+            new.insert(key, Item::Value(part.into()));
+        }
+    }
+    let all = file
+        .entry("filter")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+    all.as_array_of_tables_mut()
+        .ok_or("filter has to be written as [[filter]]")?
+        .push(new);
+    let text = file.to_string();
+    Config::parse(&text)?;
+    Ok(text)
+}
+
+pub fn drop_filter(text: &str, name: &str) -> Result<String, String> {
+    let mut file: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    if let Some(all) = file
+        .get_mut("filter")
+        .and_then(Item::as_array_of_tables_mut)
+    {
+        all.retain(|t| t.get("name").and_then(Item::as_str) != Some(name));
+        if all.is_empty() {
+            file.remove("filter");
+        }
+    }
+    Ok(file.to_string())
 }
 
 /// What to do with the items of the sidebar.
@@ -640,6 +719,31 @@ sort = { by = "size" }
         assert!(change(FILE, &["view"], "tree").is_err());
         assert!(change(FILE, &["view", "deeper"], 1).is_err());
         assert!(change("view = ", &["view"], "list").is_err());
+    }
+
+    #[test]
+    fn filters_are_kept() {
+        let saved = Saved {
+            name: "Big ones".into(),
+            folder: "~/Videos".into(),
+            kind: Some(filter::Sort::Videos),
+            size: Some(filter::Size::Large),
+            changed: None,
+        };
+        let new = add_filter(FILE, &saved).unwrap();
+        assert!(new.starts_with(FILE.lines().next().unwrap()));
+        assert_eq!(Config::parse(&new).unwrap().filters.first(), Some(&saved));
+        assert!(add_filter(&new, &saved).is_err(), "the name is taken");
+        let other = Saved {
+            name: "Other".into(),
+            ..saved
+        };
+        let two = add_filter(&new, &other).unwrap();
+        let one = Config::parse(&drop_filter(&two, "Big ones").unwrap()).unwrap();
+        assert_eq!(one.filters, [other]);
+        let none = drop_filter(&new, "Big ones").unwrap();
+        assert_eq!(Config::parse(&none), Config::parse(FILE));
+        assert!(Config::parse("[[filter]]\nname = \"a\"\nfolder = \"~\"\nkind = \"x\"").is_err());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use breadbin_core::{
     Answer, Item, Kind, Step, Trash, Trouble, archive,
     config::{self, Act as Do, Click, Column as Col, Config, Dropping, Place as Side, View},
     disk,
+    filter::Filter,
     folder::{self, Entry},
     make_file, make_folder, make_from, names,
     programs::{Program, Programs},
@@ -46,6 +47,7 @@ use crate::{
 
 mod complete;
 mod face;
+mod filters;
 mod looking;
 mod naming;
 mod palette;
@@ -57,6 +59,7 @@ mod sides;
 mod sizes;
 
 use face::Face;
+use filters::FILTER;
 use rights::Rights;
 
 thread_local! {
@@ -110,6 +113,7 @@ struct Shown {
 enum Asked {
     Rename(PathBuf),
     NewFolder(PathBuf),
+    KeepFilter,
     /// Empty, or like this one.
     NewFile(PathBuf, Option<PathBuf>),
     /// Properties, with permissions that can be changed.
@@ -158,6 +162,7 @@ struct App {
     marked: BTreeSet<usize>,
     anchor: usize,
     find: String,
+    filter: Filter,
     /// Letters typed to jump to a name, and when.
     jump: (String, Option<std::time::Instant>),
     /// Grows with every read, so that a slow one cannot replace a newer.
@@ -433,6 +438,7 @@ pub fn run(
         marked: BTreeSet::new(),
         anchor: 0,
         find: String::new(),
+        filter: Filter::default(),
         jump: (String::new(), None),
         turn: 0,
         reading: false,
@@ -945,6 +951,11 @@ impl App {
                         add(last(m), "shelf", m);
                     }
                 }
+                filter if filter.starts_with(FILTER) => {
+                    if let Some(saved) = self.saved_filter(filter) {
+                        add(saved.name.clone(), "mark", Path::new(filter));
+                    }
+                }
                 path if path.starts_with(['/', '~']) => {
                     let path = match path.strip_prefix('~') {
                         Some(rest) => self.home.join(rest.trim_start_matches('/')),
@@ -966,6 +977,12 @@ impl App {
             let disk = self.disks.iter().find(|d| d.at.as_deref() == Some(path));
             if let Some(disk) = disk {
                 place.eject = format!("eject:{}", disk.id).into();
+            }
+        }
+        // A filter that is on says more than its folder.
+        if let Some(n) = all.iter().position(|p| self.is_filter_here(&p.path)) {
+            for (m, place) in all.iter_mut().enumerate() {
+                place.here = m == n;
             }
         }
         let here = all.iter().position(|p| p.here);
@@ -1002,6 +1019,7 @@ impl App {
     fn go_to_place(&mut self, path: &str) {
         let to = match path {
             TRASH => Location::Trash,
+            filter if filter.starts_with(FILTER) => return self.go_to_filter(filter),
             path => match path.strip_prefix(DISK) {
                 Some(id) => return self.mount(id),
                 None => Location::Folder(path.into()),
@@ -1031,6 +1049,10 @@ impl App {
             self.selected.clear();
             self.current = None;
             self.find.clear();
+            self.filter = Filter::default();
+            if !self.aside {
+                self.window.set_filter_open(false);
+            }
             self.problem.clear();
             if !self.aside {
                 self.said.clear();
@@ -1079,6 +1101,7 @@ impl App {
             self.window.set_path(path.as_ref().into());
             self.fill_places();
             self.fill_tools();
+            self.show_filter();
         }
         self.fill_tabs();
     }
@@ -1178,6 +1201,7 @@ impl App {
     /// Leave out what is hidden or does not have what was searched for.
     fn sift(&mut self) {
         let hidden = self.here().hidden || self.at == Location::Trash;
+        let now = std::time::SystemTime::now();
         let fits = |s: &Shown| {
             let name = || s.entry.name.to_string_lossy().to_lowercase();
             let wanted = self.pick.as_ref().is_none_or(|p| {
@@ -1186,6 +1210,7 @@ impl App {
             });
             (hidden || !s.entry.hidden)
                 && wanted
+                && self.filter.fits(&s.entry, now)
                 && (self.find.is_empty() || name().contains(&self.find))
         };
         let all = self.all.iter().enumerate();
@@ -1265,7 +1290,7 @@ impl App {
         if slides {
             // Not for what was only left out by a search.
             self.face()
-                .set_glows(self.find.is_empty() && !old.is_empty());
+                .set_glows(self.find.is_empty() && self.filter.is_empty() && !old.is_empty());
             self.face().set_sliding(true);
             // As in `come_in`.
             self.face().get_settled();
@@ -1393,6 +1418,7 @@ impl App {
             _ if self.reading => "",
             _ if !self.problem.is_empty() => &self.problem,
             (_, false) => "Nothing here has that in its name.",
+            _ if !self.filter.is_empty() && !self.all.is_empty() => "Nothing here fits the filter.",
             (Location::Trash, _) => "The trash is empty.",
             (Location::Found(..), _) => "Nothing was found.",
             _ if !self.all.is_empty() && self.pick.is_some() => "Nothing here is of that kind.",
@@ -1578,7 +1604,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "sidebar": self.config.sidebar.items })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "filter": self.filter_state(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.
@@ -1738,6 +1764,7 @@ impl App {
             }
             "pin" => self.pin(&paths("paths")?),
             "unpin" => self.unpin(&paths("paths")?),
+            "filter" => self.filter_from(request)?,
             "history" => return Ok(self.history_list()),
             "undo" => {
                 let id = request["id"].as_u64();
@@ -1884,6 +1911,8 @@ impl App {
                     self.stop_looking();
                 } else if self.window.get_finding() {
                     self.stop_typing();
+                } else if self.window.get_filter_open() {
+                    self.turn_filter();
                 } else if self.pick.is_some() && self.selected.is_empty() {
                     self.dismiss();
                 } else {
@@ -1970,6 +1999,7 @@ impl App {
                 Do::EmptyTrash => false,
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 Do::Pin => !self.to_pin().is_empty(),
+                Do::Filter => !some,
                 Do::Sizes => !some || chosen.len() == 1 && chosen[0].entry.folder,
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
@@ -2068,6 +2098,13 @@ impl App {
                 }
             }
             ("goto", path) => self.go_to_place(path),
+            ("filter_kind", "") => self.offer_filter("kind"),
+            ("filter_size", "") => self.offer_filter("size"),
+            ("filter_age", "") => self.offer_filter("age"),
+            ("filter_kind", n) => self.choose_filter("kind", n),
+            ("filter_size", n) => self.choose_filter("size", n),
+            ("filter_age", n) => self.choose_filter("age", n),
+            ("filter_keep", _) => self.ask_filter_name(),
             ("place_tab", path) => self.open_tab(Location::Folder(path.into())),
             ("place_off", item) => self.drop_item(item),
             ("columns", id) => self.choose_columns(Some(id)),
@@ -2233,6 +2270,7 @@ impl App {
             Do::Pin => self.turn_pin(),
             Do::Palette => self.show_palette(),
             Do::Sizes => self.show_sizes(),
+            Do::Filter => self.turn_filter(),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -3099,6 +3137,9 @@ impl App {
         if matches!(&into, Location::Folder(at) if at.starts_with(DISK)) {
             return self.fail("Open that disk first, then drop files on it");
         }
+        if matches!(&into, Location::Folder(at) if at.to_string_lossy().starts_with(FILTER)) {
+            return self.fail("That is a filter, and not a folder");
+        }
         let into = match into {
             // Something of another program's is not taken away from it.
             Location::Trash if ours => return self.queue(Job::Trash(from)),
@@ -3389,6 +3430,7 @@ impl App {
                 return self.queue(Job::Compress(all, at.join(text)));
             }
             Asked::Rights => return self.give_rights(),
+            Asked::KeepFilter => return self.keep_filter(text),
             Asked::NewFile(at, None) => match names::check(OsStr::new(text)) {
                 Ok(()) => make_file(&at.join(text)),
                 Err(e) => Err(e),
@@ -3437,7 +3479,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 42] = [
+const ALL: [Do; 43] = [
+    Do::Filter,
     Do::Sizes,
     Do::Palette,
     Do::Pin,

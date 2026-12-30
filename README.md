@@ -97,6 +97,21 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### Only some files
+
+Ctrl+Shift+F shows a bar to choose a kind, a size and an age. It lasts until you
+go elsewhere, and folders stay unless you choose a kind. Keep puts it in the
+sidebar for that folder, which the config file has as:
+
+```toml
+[[filter]]
+name = "Large videos"
+folder = "~/Videos"
+kind = "videos"      # folders, pictures, music, documents, archives or code
+size = "large"       # over 100 MB; medium is 1 to 100 MB, small up to 1 MB
+changed = "month"    # day, week, year or older
+```
+
 ### What takes up space
 
 Ctrl+U counts the selected folder, or the one that is shown, and lists what is
@@ -177,6 +192,7 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `new_file` | `path` |
 | `allow` | `paths`, `mode`, such as `644` |
 | `pin`, `unpin` | `paths`, folders for the sidebar |
+| `filter` | any of `kind`, `size`, `changed`, or none for everything |
 | `history` | |
 | `undo` | `id`, from `history` |
 | `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |
