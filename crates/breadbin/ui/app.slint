@@ -35,6 +35,13 @@ export struct Naming {
     same: bool,
 }
 
+// Something on the shelf, which can have gone since.
+export struct Shelved {
+    title: string,
+    folder: bool,
+    gone: bool,
+}
+
 // Something that takes up room, next to the largest one.
 export struct Sized {
     title: string,
@@ -1713,6 +1720,14 @@ export component Files inherits Window {
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
 
+    // What was collected, below the files.
+    in property <[Shelved]> shelf;
+    in property <bool> shelf-open;
+    // Something is dragged over it.
+    in property <bool> shelf-over;
+    out property <length> shelf-top: shelf-bar.absolute-position.y;
+    out property <length> shelf-height: shelf-bar.height;
+
     // The filter in words, each empty if it leaves nothing out.
     in-out property <bool> filter-open;
     in property <string> filter-kind;
@@ -1985,6 +2000,57 @@ export component Files inherits Window {
                 if !root.saving: Rectangle { horizontal-stretch: 1; }
                 Button { text: "Cancel"; clicked => { Act.run("dismiss"); } }
                 Button { text: root.accept-text; primary: true; enabled: root.ready; clicked => { Act.accept(); } }
+            }
+            shelf-bar := Rectangle {
+                height: root.shelf-open ? 50px : 0px;
+                animate height { duration: Motion.move; easing: ease-out; }
+                visible: self.height > 0px;
+                clip: true;
+                background: root.shelf-over ? Theme.raise2 : Theme.raise;
+                animate background { duration: Motion.fade; }
+                HorizontalLayout {
+                    y: 0;
+                    height: 50px;
+                    padding: Theme.space-base;
+                    padding-left: Theme.space-wide;
+                    spacing: Theme.space-base;
+                    VerticalLayout {
+                        alignment: center;
+                        Glyph { name: "tray"; tint: Theme.accent; }
+                    }
+                    things := Flickable {
+                        horizontal-stretch: 1;
+                        content-width: max(self.width, chips.preferred-width);
+                        content-height: self.height;
+                        chips := HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.space-tight;
+                            for thing[i] in root.shelf: Rectangle {
+                                height: Theme.size-button;
+                                border-radius: Theme.radius-control;
+                                background: Theme.raise2;
+                                opacity: thing.gone ? 0.5 : 1;
+                                animate opacity { duration: Motion.fade; }
+                                accessible-role: list-item;
+                                accessible-label: thing.title + (thing.gone ? ", gone" : "");
+                                HorizontalLayout {
+                                    padding-left: Theme.space-large;
+                                    spacing: Theme.space-small;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Glyph { name: thing.gone ? "hide" : thing.folder ? "folder" : "note"; tint: thing.folder ? Theme.accent : Theme.mute; }
+                                    }
+                                    Words { text: thing.title + (thing.gone ? " (gone)" : ""); max-width: 200px; overflow: elide; }
+                                    Button { icon: "x"; label: "Take " + thing.title + " off the shelf"; clicked => { Act.run("shelf_off:" + i); } }
+                                }
+                            }
+                        }
+                    }
+                    Button { text: "Copy here"; clicked => { Act.run("shelf:copy"); } }
+                    Button { text: "Move here"; clicked => { Act.run("shelf:move"); } }
+                    Button { text: "Compress here"; clicked => { Act.run("shelf:compress"); } }
+                    Button { icon: "x"; label: "Clear the shelf"; clicked => { Act.run("shelf:clear"); } }
+                }
             }
             Rectangle {
                 height: root.job != "" ? 46px : 0px;

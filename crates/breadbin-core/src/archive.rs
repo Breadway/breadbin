@@ -1,6 +1,7 @@
 //! Opening and making archives, with libarchive's `bsdtar`.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fs::{self, Permissions},
     io::{self, Read},
@@ -183,10 +184,14 @@ pub fn compress(
     let done = (|| {
         let mut args: Vec<OsString> = ["-c", "-a", "-f"].map(Into::into).to_vec();
         args.push(ready.clone().into());
+        let mut taken = HashSet::new();
         for source in sources {
-            if disk::parent(source)?.canonicalize()? != folder.canonicalize()? {
-                return Err(refuse("they are not all in the same folder"));
+            if !taken.insert(source.file_name()) {
+                return Err(refuse("two of them have the same name"));
             }
+            // Each from its own folder, so that only its name goes in.
+            args.push("-C".into());
+            args.push(disk::parent(source)?.canonicalize()?.into());
             // A name that begins with @ or - would mean something else.
             let mut inside = OsString::from("./");
             inside.push(source.file_name().unwrap_or_default());
@@ -316,5 +321,29 @@ mod tests {
         assert_eq!(list(dir.path()), ["a"]);
         assert_eq!(list(&dir.path().join("a")), ["into"]);
         assert_eq!(list(&into), ["trap.tar"]);
+    }
+
+    #[test]
+    fn files_from_several_folders_go_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["-a", "b/deep", "to"] {
+            fs::create_dir_all(at(folder)).unwrap();
+        }
+        fs::write(at("-a/one"), "1").unwrap();
+        fs::write(at("-a/same"), "a").unwrap();
+        fs::write(at("b/same"), "b").unwrap();
+        fs::write(at("b/deep/two"), "2").unwrap();
+        let mut never = || false;
+        let zip = at("to/all.zip");
+        compress(&[at("-a/one"), at("b/deep")], &zip, &mut never).unwrap();
+        let Step::Made(made) = extract(&zip, &at("to"), &mut never).unwrap() else {
+            panic!("nothing was made");
+        };
+        assert_eq!(fs::read(made.join("one")).unwrap(), b"1");
+        assert_eq!(fs::read(made.join("deep/two")).unwrap(), b"2");
+        let both = [at("-a/same"), at("b/same")];
+        assert!(compress(&both, &at("to/both.zip"), &mut never).is_err());
+        assert!(!at("to/both.zip").exists());
     }
 }

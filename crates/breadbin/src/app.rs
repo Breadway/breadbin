@@ -56,6 +56,7 @@ mod pins;
 pub mod preview;
 mod repo;
 mod rights;
+mod shelf;
 mod sides;
 mod sizes;
 
@@ -194,6 +195,7 @@ struct App {
     history: past::History,
     palette: palette::Palette,
     sizes: sizes::Sizes,
+    shelf: shelf::Shelf,
     rights: rights::Rights,
     /// The templates in the menu.
     templates: Vec<PathBuf>,
@@ -465,6 +467,7 @@ pub fn run(
         history: past::History::default(),
         palette: palette::Palette::default(),
         sizes: sizes::Sizes::default(),
+        shelf: shelf::Shelf::default(),
         rights: rights::Rights::default(),
         templates: Vec::new(),
         watch,
@@ -1017,6 +1020,7 @@ impl App {
         }
         self.on_both(Self::read);
         self.look_back();
+        self.check_shelf();
     }
 
     // Folders
@@ -1614,7 +1618,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "filter": self.filter_state(), "git": self.git_state(), "sidebar": self.config.sidebar.items })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "naming": self.naming(), "split": self.sides(), "question": question, "undo": self.done.len(), "redo": self.can_redo(), "rights": self.rights(), "palette": self.palette_state(), "sizes": self.sizes_state(), "filter": self.filter_state(), "git": self.git_state(), "shelf": self.shelf_state(), "sidebar": self.config.sidebar.items })
     }
 
     /// Answer a script.
@@ -1750,6 +1754,7 @@ impl App {
                 let (from, name) = (path(text("path")?)?, text("name")?);
                 let step = rename(&from, OsStr::new(name)).map_err(|e| work::reason(&e))?;
                 let about = json!({ "paths": [from], "to": name });
+                self.shelf_after("renamed", &about, std::slice::from_ref(&step));
                 self.keep_done("renamed", &about, vec![step]);
                 self.on_both(Self::read);
             }
@@ -1775,6 +1780,9 @@ impl App {
             "pin" => self.pin(&paths("paths")?),
             "unpin" => self.unpin(&paths("paths")?),
             "filter" => self.filter_from(request)?,
+            "shelve" => self.shelve(paths("paths")?),
+            "unshelve" => self.unshelve_paths(&paths("paths")?),
+            "shelf" => self.use_shelf(text("do")?)?,
             "history" => return Ok(self.history_list()),
             "undo" => {
                 let id = request["id"].as_u64();
@@ -2010,6 +2018,7 @@ impl App {
                 Do::NewFolder | Do::Paste | Do::SelectAll | Do::Undo => !some,
                 Do::Pin => !self.to_pin().is_empty(),
                 Do::Filter => !some,
+                Do::Shelve => some,
                 Do::Sizes => !some || chosen.len() == 1 && chosen[0].entry.folder,
                 Do::OnlyHere => !some && matches!(self.at, Location::Folder(_)),
                 Do::Columns => !some && self.here().view == View::List,
@@ -2115,6 +2124,12 @@ impl App {
             ("filter_size", n) => self.choose_filter("size", n),
             ("filter_age", n) => self.choose_filter("age", n),
             ("filter_keep", _) => self.ask_filter_name(),
+            ("shelf", what) => {
+                if let Err(why) = self.use_shelf(what) {
+                    self.fail(&why);
+                }
+            }
+            ("shelf_off", n) => self.unshelve(n.parse().unwrap_or(usize::MAX)),
             ("place_tab", path) => self.open_tab(Location::Folder(path.into())),
             ("place_off", item) => self.drop_item(item),
             ("columns", id) => self.choose_columns(Some(id)),
@@ -2281,6 +2296,7 @@ impl App {
             Do::Palette => self.show_palette(),
             Do::Sizes => self.show_sizes(),
             Do::Filter => self.turn_filter(),
+            Do::Shelve if self.at != Location::Trash => self.shelve(self.chosen_paths()),
             Do::NewTab => self.new_tab(),
             Do::CloseTab => self.close_tab(self.tab),
             Do::NextTab => self.show_tab((self.tab + 1) % self.tabs.len()),
@@ -3084,21 +3100,30 @@ impl App {
                 self.mouse = (x, y);
                 self.window
                     .set_pin_at(self.gap_under_mouse().map_or(-1, |n| n as i32));
+                self.window.set_shelf_over(self.over_shelf());
                 point(WindowEvent::PointerMoved {
                     position: LogicalPosition::new(x, y),
                 });
             }
             Moved::Left => {
+                self.window.set_shelf_over(false);
                 self.window.set_pin_at(-1);
                 point(WindowEvent::PointerExited);
             }
             Moved::Ended => {
+                self.window.set_shelf_over(false);
                 self.window.set_pin_at(-1);
                 self.dragged.clear();
             }
             Moved::Dropped(uris) => {
                 let from: Vec<_> = uris.lines().filter_map(names::from_uri).collect();
                 self.window.set_pin_at(-1);
+                self.window.set_shelf_over(false);
+                if self.over_shelf() {
+                    self.dragged.clear();
+                    point(WindowEvent::PointerExited);
+                    return self.shelve(from);
+                }
                 if let Some(gap) = self.gap_under_mouse().filter(|_| from == self.dragged) {
                     self.dragged.clear();
                     point(WindowEvent::PointerExited);
@@ -3248,6 +3273,7 @@ impl App {
                 self.window.set_job("".into());
                 let (event, mut data) = std::mem::take(&mut self.about);
                 data["problems"] = json!(problems.len());
+                self.shelf_after(event, &data, &steps);
                 if undone {
                     self.turned(steps);
                 } else {
@@ -3476,6 +3502,7 @@ impl App {
                     Step::Moved { from, .. } => ("renamed", json!({ "paths": [from], "to": text })),
                     _ => ("made", json!({ "paths": [text] })),
                 };
+                self.shelf_after(event, &about, std::slice::from_ref(&step));
                 self.keep_done(event, &about, vec![step]);
                 self.on_both(Self::read);
             }
@@ -3489,7 +3516,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 43] = [
+const ALL: [Do; 44] = [
+    Do::Shelve,
     Do::Filter,
     Do::Sizes,
     Do::Palette,

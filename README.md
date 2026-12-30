@@ -97,6 +97,15 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### The shelf
+
+Ctrl+Shift+S puts what is selected on a shelf at the bottom, and once it is
+there files can be dragged onto it. Collect them from any folder, then copy,
+move or compress all of them into the one that is shown. The files stay where
+they are until then. What has gone meanwhile says so and is left out. The shelf
+belongs to the window and is empty when it closes. In the config file it is
+`shelve`.
+
 ### Git
 
 In a repository, files say whether they are new, changed, staged or in a clash,
@@ -201,6 +210,8 @@ breadbin msg '{"request":"copy","from":["/a/file"],"into":"/b"}'
 | `allow` | `paths`, `mode`, such as `644` |
 | `pin`, `unpin` | `paths`, folders for the sidebar |
 | `filter` | any of `kind`, `size`, `changed`, or none for everything |
+| `shelve`, `unshelve` | `paths` |
+| `shelf` | `do`: `copy`, `move`, `compress` or `clear`, into the folder that is shown |
 | `history` | |
 | `undo` | `id`, from `history` |
 | `rename_all` | `paths`, and any of `find`, `with`, `pattern`, `first` |
