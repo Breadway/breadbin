@@ -72,7 +72,7 @@ impl App {
                 Do::Redo => self.can_redo() > 0,
                 Do::Pin => !self.to_pin().is_empty(),
                 Do::Columns => self.here().view == View::List,
-                Do::Path | Do::Properties | Do::CopyPath => !trash,
+                Do::Path | Do::Properties | Do::CopyPath | Do::Sizes => !trash,
                 _ => true,
             }
     }

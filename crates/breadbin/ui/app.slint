@@ -33,6 +33,15 @@ export struct Naming {
     same: bool,
 }
 
+// Something that takes up room, next to the largest one.
+export struct Sized {
+    title: string,
+    folder: bool,
+    size: string,
+    note: string,
+    part: float,
+}
+
 // Something that can be done, or a folder to go to.
 export struct Found {
     icon: string,
@@ -103,6 +112,11 @@ export global Act {
     // Names for many: something was written, give them, or do not.
     callback name-on;
     callback undo-one(int);
+    // What takes up room: look into a folder, back out, or go to it.
+    callback into-size(int);
+    callback out-of-size;
+    callback go-to-size(int);
+    callback hide-sizes;
     callback palette-edited;
     callback palette-key(string) -> bool;
     // One of the rows, or -1 for the one that has the keys.
@@ -625,6 +639,118 @@ component Labelled inherits VerticalLayout {
     spacing: Theme.space-tight;
     Words { height: 18px; text: root.label; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
     @children
+}
+
+// What takes up room, with a bar for each.
+component Sizes inherits Rectangle {
+    in property <string> path;
+    in property <string> note;
+    in property <string> problem;
+    in property <bool> busy;
+    in property <bool> deeper;
+    in property <[Sized]> rows;
+    in property <int> at;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
+    property <length> each: 40px;
+    background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
+    TouchArea { enabled: !root.still; clicked => { Act.hide-sizes(); } }
+    changed at => {
+        all.content-y = max(min(all.content-y, -root.at * root.each + all.visible-height - root.each), -root.at * root.each);
+    }
+    changed path => { all.content-y = 0; }
+    Rectangle {
+        width: min(820px, parent.width - 40px);
+        height: min(680px, parent.height - 40px);
+        y: (parent.height - self.height) / 2 + (1 - root.shown) * 40px;
+        transform-scale: 0.88 + 0.12 * root.shown;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: "What takes up space";
+        TouchArea { enabled: !root.still; }
+        VerticalLayout {
+            padding: Theme.space-gutter;
+            spacing: Theme.space-wide;
+            HorizontalLayout {
+                height: Theme.size-button;
+                spacing: Theme.space-large;
+                Button { icon: "prev"; label: "Out of this folder"; enabled: root.deeper; still: root.still; clicked => { Act.out-of-size(); } }
+                Words { text: root.path; font-size: Theme.text-heading; overflow: elide; horizontal-stretch: 1; }
+                Button { icon: "x"; label: "Close"; still: root.still; clicked => { Act.hide-sizes(); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                all := ListView {
+                    for row[i] in root.rows: Rectangle {
+                        height: root.each;
+                        width: all.width;
+                        border-radius: Theme.radius-tile;
+                        background: i == root.at ? Theme.raise2 : press.has-hover ? Theme.raise : Theme.clear;
+                        animate background { duration: Motion.fade; }
+                        accessible-role: list-item;
+                        accessible-label: row.title + ", " + row.size;
+                        accessible-item-index: i;
+                        accessible-item-selected: i == root.at;
+                        accessible-action-default => { if (!root.still) { Act.into-size(i); } }
+                        press := TouchArea {
+                            enabled: !root.still;
+                            mouse-cursor: row.folder ? pointer : default;
+                            clicked => { Act.into-size(i); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.space-large;
+                            padding-right: Theme.space-wide;
+                            spacing: Theme.space-large;
+                            VerticalLayout {
+                                alignment: center;
+                                Glyph { name: row.folder ? "folder" : "note"; tint: row.folder ? Theme.accent : Theme.mute; }
+                            }
+                            Words { text: row.title; overflow: elide; horizontal-stretch: 1; }
+                            Words { text: row.note; width: 100px; color: Theme.mute; font-size: Theme.text-note; horizontal-alignment: right; overflow: elide; }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 180px;
+                                    height: 6px;
+                                    border-radius: Theme.radius-bar;
+                                    background: Theme.raise2;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * row.part;
+                                        animate width { duration: Motion.move; easing: ease-out; }
+                                        border-radius: Theme.radius-bar;
+                                        background: Theme.accent;
+                                    }
+                                }
+                            }
+                            Words { text: row.size; width: 70px; horizontal-alignment: right; }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { icon: "arrow"; label: "Show " + row.title + " in its folder"; still: root.still; clicked => { Act.go-to-size(i); } }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Words {
+                    text: root.problem != "" ? root.problem : root.busy ? "" : "This folder is empty.";
+                    color: Theme.mute;
+                    horizontal-alignment: center;
+                }
+            }
+            Words {
+                height: 18px;
+                text: (root.busy ? "Counting\u{2026}  " : "") + root.note;
+                color: Theme.mute;
+                font-size: Theme.text-note;
+                overflow: elide;
+            }
+        }
+    }
 }
 
 // A field, and below it what fits.
@@ -1557,6 +1683,18 @@ export component Files inherits Window {
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
 
+    // What takes up room, largest first.
+    in property <bool> sizes-open;
+    in property <string> sizes-path;
+    in property <string> sizes-note;
+    in property <string> sizes-problem;
+    in property <bool> sizes-busy;
+    in property <bool> sizes-deeper;
+    in property <[Sized]> sizes-rows;
+    in property <int> sizes-at;
+    out property <float> sizes-shown: sizes-open ? 1 : 0;
+    animate sizes-shown { duration: Motion.move; easing: Curve.usual; }
+
     // Anything that can be done, and what was written to find it.
     in property <bool> palette-open;
     in-out property <string> palette-text;
@@ -1897,6 +2035,14 @@ export component Files inherits Window {
     if !menu-open && menu-shown > 0: Menu {
         still: true;
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
+    }
+
+    if sizes-shown > 0: Sizes {
+        shown: root.sizes-shown;
+        still: !root.sizes-open;
+        path: root.sizes-path; note: root.sizes-note; problem: root.sizes-problem;
+        busy: root.sizes-busy; deeper: root.sizes-deeper;
+        rows: root.sizes-rows; at: root.sizes-at;
     }
 
     if palette-shown > 0: Palette {

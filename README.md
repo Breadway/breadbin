@@ -97,6 +97,14 @@ Ctrl+Shift+Z lists what was done in this window, newest first. Any of it can be
 undone by itself, unless something later needs it or its files have changed, and
 then it says so. In the config file it is `history`.
 
+### What takes up space
+
+Ctrl+U counts the selected folder, or the one that is shown, and lists what is
+in it, largest first. Enter or a click looks into a folder, Backspace goes back
+out, and Space shows it among the files. What counts is the room on the disk: a
+file with several names counts once, and links and other disks do not count. In
+the config file it is `sizes`.
+
 ### Find anything
 
 Ctrl+P finds what can be done now by its name, with the key for it, and also

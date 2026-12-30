@@ -476,6 +476,20 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "What takes up space: the bars grow while it counts",
+        &[
+            Run(|a| {
+                a.clear();
+                a.act(Do::Sizes);
+            }),
+            Wait(1500),
+            Run(|a| a.look_into(0)),
+            Wait(1000),
+            Run(App::hide_sizes),
+            Wait(700),
+        ],
+    ),
+    (
         "What was done, and what can still be undone",
         &[
             Run(|a| a.act(Do::History)),
