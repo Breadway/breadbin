@@ -44,8 +44,8 @@ pub fn read(path: &Path) -> Peek {
     let ending = path.extension().unwrap_or_default();
     if thumbs::can(&ending.to_string_lossy().to_lowercase()) {
         // A broken picture must not end more than itself.
-        let made = std::panic::catch_unwind(|| thumbs::make(path, SIZE));
-        return made.ok().flatten().map_or(Peek::Other, Peek::Picture);
+        let made = thumbs::attempt(|| thumbs::make(path, SIZE));
+        return made.map_or(Peek::Other, Peek::Picture);
     }
     text(path).unwrap_or(Peek::Other)
 }
