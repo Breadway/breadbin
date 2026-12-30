@@ -456,6 +456,15 @@ const STEPS: &[(&str, &[Beat])] = &[
         ],
     ),
     (
+        "What was done, and what can still be undone",
+        &[
+            Run(|a| a.act(Do::History)),
+            Wait(1500),
+            Run(App::hide_history),
+            Wait(700),
+        ],
+    ),
+    (
         "One about deleting for good shakes",
         &[
             Run(|a| {

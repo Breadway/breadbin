@@ -123,6 +123,7 @@ pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
         Act::Trash => ("trash", "x", "Move to trash"),
         Act::Erase => ("erase", "x", "Delete for good"),
         Act::Undo => ("undo", "undo", "Undo"),
+        Act::History => ("history", "undo", "Undo history"),
         Act::SelectAll => ("select_all", "check", "Select all"),
         Act::Search => ("search", "search", "Search"),
         Act::Path => ("path", "pen", "Type a path"),

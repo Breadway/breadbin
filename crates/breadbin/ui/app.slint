@@ -33,6 +33,15 @@ export struct Naming {
     same: bool,
 }
 
+// Something that was done, and why it cannot be undone, if so.
+export struct Past {
+    id: int,
+    icon: string,
+    title: string,
+    when: string,
+    why: string,
+}
+
 // One that is not there any more, and where it was.
 export struct Gone {
     row: Row,
@@ -77,6 +86,8 @@ export global Act {
     callback stop-looking;
     // Names for many: something was written, give them, or do not.
     callback name-on;
+    callback undo-one(int);
+    callback hide-history;
     callback give-names;
     callback stop-naming;
     callback columns(length, length);
@@ -509,6 +520,74 @@ component Labelled inherits VerticalLayout {
     spacing: Theme.space-tight;
     Words { height: 18px; text: root.label; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
     @children
+}
+
+// What was done, newest first.
+component History inherits Rectangle {
+    in property <[Past]> rows;
+    in property <int> at;
+    in property <float> shown;
+    // On its way out, so it is only looked at.
+    in property <bool> still;
+    background: Theme.shade;
+    opacity: clamp(root.shown, 0, 1);
+    TouchArea { enabled: !root.still; clicked => { Act.hide-history(); } }
+    changed at => {
+        all.content-y = max(min(all.content-y, -root.at * 52px + all.visible-height - 52px), -root.at * 52px);
+    }
+    Rectangle {
+        width: min(720px, parent.width - 40px);
+        height: min(640px, parent.height - 40px);
+        y: (parent.height - self.height) / 2 + (1 - root.shown) * 40px;
+        transform-scale: 0.88 + 0.12 * root.shown;
+        border-radius: Theme.radius-panel;
+        background: Theme.bg;
+        border-width: Theme.border-thin;
+        border-color: Theme.line-rest;
+        accessible-role: groupbox;
+        accessible-label: "Undo history";
+        TouchArea { enabled: !root.still; }
+        VerticalLayout {
+            padding: Theme.space-gutter;
+            spacing: Theme.space-wide;
+            HorizontalLayout {
+                height: Theme.size-button;
+                Words { text: "Undo history"; font-size: Theme.text-heading; horizontal-stretch: 1; }
+                Button { icon: "x"; label: "Close"; still: root.still; clicked => { Act.hide-history(); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                all := ListView {
+                    for row[i] in root.rows: Rectangle {
+                        height: 52px;
+                        width: all.width;
+                        border-radius: Theme.radius-tile;
+                        background: i == root.at ? Theme.raise2 : Theme.clear;
+                        animate background { duration: Motion.fade; }
+                        accessible-role: list-item;
+                        accessible-label: row.title;
+                        HorizontalLayout {
+                            padding: Theme.space-base;
+                            padding-left: Theme.space-large;
+                            spacing: Theme.space-large;
+                            VerticalLayout {
+                                alignment: center;
+                                Glyph { name: row.icon; tint: row.why == "" ? Theme.accent : Theme.mute; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Words { text: row.title; color: row.why == "" ? Theme.fg : Theme.mute; overflow: elide; }
+                                Words { text: row.why == "" ? row.when : row.when + "  \u{b7}  " + row.why; color: Theme.mute; font-size: Theme.text-note; overflow: elide; }
+                            }
+                            if row.why == "": Button { text: "Undo"; label: "Undo: " + row.title; still: root.still; clicked => { Act.undo-one(row.id); } }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Words { text: "Nothing has been done yet."; color: Theme.mute; horizontal-alignment: center; }
+            }
+        }
+    }
 }
 
 // Names for many files at once.
@@ -1294,6 +1373,13 @@ export component Files inherits Window {
     // The filter, and whatever else can be chosen.
     in property <[Choice]> extras;
 
+    // What was done, newest first, and which one has the keys.
+    in property <bool> past-open;
+    in property <[Past]> past-rows;
+    in property <int> past-at;
+    out property <float> past-shown: past-open ? 1 : 0;
+    animate past-shown { duration: Motion.move; easing: Curve.usual; }
+
     // Other names for many files.
     in property <bool> naming-open;
     in-out property <string> naming-find;
@@ -1617,6 +1703,13 @@ export component Files inherits Window {
     if !menu-open && menu-shown > 0: Menu {
         still: true;
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
+    }
+
+    if past-shown > 0: History {
+        shown: root.past-shown;
+        still: !root.past-open;
+        rows: root.past-rows;
+        at: root.past-at;
     }
 
     if naming-shown > 0: Renaming {

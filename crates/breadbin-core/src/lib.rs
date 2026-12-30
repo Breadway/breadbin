@@ -11,6 +11,7 @@ pub mod config;
 pub mod disk;
 pub mod erase;
 pub mod folder;
+pub mod history;
 pub mod names;
 pub mod pattern;
 pub mod programs;
