@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::Path,
+    process::{Command, Stdio},
 };
 
 use image::RgbaImage;
@@ -75,9 +76,96 @@ fn text(path: &Path) -> Option<Peek> {
     Some(Peek::Text(lines.join("\n").replace('\t', "    "), more))
 }
 
+/// Enough of the text in a file to know what it is about.
+pub fn words(path: &Path) -> Option<String> {
+    const ENOUGH: usize = 2000;
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let inside = |name: &str| {
+        let mut unpack = thumbs::limited("bsdtar");
+        // Not a pattern, and never the name of a program.
+        unpack.args(["-xOf"]).arg(std::path::absolute(path).ok()?);
+        unpack.arg(name);
+        Some(without_tags(&from_program(&mut unpack)?))
+    };
+    let text = match ending.to_lowercase().as_str() {
+        "pdf" => {
+            let mut pdf = thumbs::limited("pdftotext");
+            pdf.args(["-l", "5"]).arg(std::path::absolute(path).ok()?);
+            from_program(pdf.arg("-"))?
+        }
+        "docx" => inside("word/document.xml")?,
+        "odt" => inside("content.xml")?,
+        _ => match text(path)? {
+            Peek::Text(text, _) => text,
+            _ => return None,
+        },
+    };
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text: String = words.join(" ").chars().take(ENOUGH).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+fn from_program(command: &mut Command) -> Option<String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = Vec::new();
+    let read = child.stdout.take()?.take(MOST * 16).read_to_end(&mut out);
+    // It may have more to say, which nobody wants.
+    let _ = child.kill();
+    let _ = child.wait();
+    read.ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn without_tags(xml: &str) -> String {
+    let (mut out, mut inside) = (String::new(), false);
+    for letter in xml.chars() {
+        match letter {
+            '<' => {
+                inside = true;
+                out.push(' ');
+            }
+            '>' => inside = false,
+            _ if !inside => out.push(letter),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_are_what_a_file_is_about() {
+        assert_eq!(without_tags("<a>one</a><b c=\"d\">two").trim(), "one  two");
+        let dir = std::env::temp_dir().join(format!("breadbin-words-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("a.txt"),
+            format!("a\n\n b {}", "c\n".repeat(900) + &"d ".repeat(400)),
+        )
+        .unwrap();
+        let words_in = words(&dir.join("a.txt")).unwrap();
+        assert!(
+            words_in.starts_with("a b c c") && words_in.chars().count() == 2000,
+            "{words_in}"
+        );
+        fs::write(dir.join("b.txt"), " \n").unwrap();
+        fs::write(dir.join("c.pdf"), "no pdf").unwrap();
+        for none in ["b.txt", "c.pdf", "none"] {
+            assert_eq!(words(&dir.join(none)), None, "{none}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_text_is_text() {

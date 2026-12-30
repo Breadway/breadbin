@@ -45,8 +45,10 @@ impl App {
         let chosen = self.chosen();
         let folder = match (chosen.as_slice(), &self.at) {
             ([one], _) if one.entry.folder && one.item.is_none() => one.path.clone(),
-            (_, Location::Folder(at) | Location::Found(at, _)) => at.clone(),
-            (_, Location::Trash) => return,
+            (_, at) => match at.folder() {
+                Some(at) => at.to_owned(),
+                None => return,
+            },
         };
         self.stop_looking();
         self.sizes.known.clear();

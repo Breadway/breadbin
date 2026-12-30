@@ -131,6 +131,8 @@ pub enum Act {
     Filter,
     /// Collect it with others, to copy or move them together.
     Shelve,
+    /// Files about the same, which breadsearch finds.
+    Related,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -285,9 +287,9 @@ impl Default for Menu {
         use Act::*;
         Self {
             entries: vec![
-                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, Shelve, CopyAcross,
-                MoveAcross, NewFolder, NewFile, Rename, Trash, Extract, Compress, Terminal,
-                CopyPath, Filter, Sizes, Properties, Columns, OnlyHere, Pin,
+                Open, NewTab, OpenWith, Look, Cut, Copy, Paste, Duplicate, Shelve, Related,
+                CopyAcross, MoveAcross, NewFolder, NewFile, Rename, Trash, Extract, Compress,
+                Terminal, CopyPath, Filter, Sizes, Properties, Columns, OnlyHere, Pin,
             ],
             most: 8,
         }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use slint::{Model, platform::Key};
 
 use super::{ALL, App, Location, list};
-use crate::{Found, show};
+use crate::{Found, show, talk};
 
 /// Nobody reads on after this many.
 const MOST: usize = 60;
@@ -64,6 +64,10 @@ impl App {
                 Do::OtherSide => self.other.is_some(),
                 Do::NextTab => self.tabs.len() > 1,
                 Do::Compress | Do::Duplicate => some && folder,
+                Do::Related => {
+                    let file = chosen.len() == 1 && !chosen[0].entry.folder;
+                    file && !trash && talk::has_breadsearch()
+                }
                 Do::Extract => {
                     some && folder && chosen.iter().all(|s| archive::is_archive(&s.path))
                 }

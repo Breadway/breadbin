@@ -1,6 +1,10 @@
 //! Folder names while a path is being written.
 
-use std::{path::PathBuf, sync::atomic::Ordering::Relaxed, thread};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering::Relaxed,
+    thread,
+};
 
 use breadbin_core::folder;
 use serde_json::{Value, json};
@@ -46,8 +50,8 @@ impl App {
             None => PathBuf::from(text.trim()),
         };
         let path = match &self.at {
-            Location::Folder(at) | Location::Found(at, _) => at.join(path),
             Location::Trash => path,
+            at => at.folder().unwrap_or(Path::new("/")).join(path),
         };
         // Without a slash at the end.
         path.components().collect()
