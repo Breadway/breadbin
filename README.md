@@ -85,6 +85,12 @@ sort = { by = "modified", descending = true }
 A menu entry can have `tell = "word"` in place of `run`. breadd then gets the
 event `bread.bin.action.word` with the `paths`, for a Lua module to act on.
 
+### A quick look
+
+Space shows what is in a file: pictures, PDFs, a still picture of a video, or
+the start of a text. The arrow keys go on to other files meanwhile, Enter opens
+the file, and Space or Escape closes the look. In the config file it is `look`.
+
 ### Writing a path
 
 `Ctrl+L`, or a click on the path, lets you write where to go. Folders that fit

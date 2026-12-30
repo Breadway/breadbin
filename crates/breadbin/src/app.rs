@@ -45,6 +45,7 @@ use crate::{
 };
 
 mod complete;
+mod looking;
 pub mod preview;
 
 thread_local! {
@@ -124,6 +125,7 @@ struct App {
     looking: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// What could be written next in the path, and which look for it counts.
     hints: complete::Hints,
+    looks: looking::Looking,
     completing: std::sync::Arc<std::sync::atomic::AtomicU64>,
     all: Vec<Shown>,
     /// The ones that are not hidden or filtered out, by their place in `all`.
@@ -198,6 +200,20 @@ fn config_path() -> Option<PathBuf> {
 
 fn list<T: Clone + 'static>(all: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(all))
+}
+
+fn as_image(made: &image::RgbaImage) -> slint::Image {
+    let (w, h) = made.dimensions();
+    let pixels = slint::SharedPixelBuffer::clone_from_slice(made.as_raw(), w, h);
+    slint::Image::from_rgba8(pixels)
+}
+
+/// Steps to the first or last file, however many there are.
+const FAR: isize = isize::MAX / 2;
+
+/// Letters typed after each other are one name.
+fn is_soon(last: std::time::Instant) -> bool {
+    last.elapsed().as_millis() < 800
 }
 
 fn choice(id: &str, text: &str) -> Choice {
@@ -292,7 +308,8 @@ fn find(at: &Path, words: &str, hidden: bool, go_on: &dyn Fn() -> bool) -> Vec<S
 }
 
 /// What a window for another program can do. It is no place to delete things.
-const PICKING: [Do; 12] = [
+const PICKING: [Do; 13] = [
+    Do::Look,
     Do::Back,
     Do::Forward,
     Do::Up,
@@ -365,6 +382,7 @@ pub fn run(
         tab: 0,
         looking: std::sync::Arc::default(),
         hints: complete::Hints::default(),
+        looks: looking::Looking::default(),
         completing: std::sync::Arc::default(),
         all: Vec::new(),
         seen: Vec::new(),
@@ -591,6 +609,7 @@ fn connect(window: &Files) {
         with(|app| done = app.path_key(&text));
         done
     });
+    act.on_stop_looking(|| with(App::stop_looking));
     act.on_take_hint(|n| with(|app| app.take_hint(n as usize)));
     act.on_typed(|text| with(|app| app.typed(&text)));
     act.on_answer(|id, text, all| with(|app| app.answer(&id, &text, all)));
@@ -1119,6 +1138,7 @@ impl App {
         }
         self.marked = self.lit();
         self.tell();
+        self.look_on();
     }
 
     /// Keep those in view that are not there any more, to see them go.
@@ -1185,9 +1205,7 @@ impl App {
         let (Some(made), Some(known)) = (made, self.pictures.get_mut(&path)) else {
             return;
         };
-        let (w, h) = made.dimensions();
-        let pixels = slint::SharedPixelBuffer::clone_from_slice(made.as_raw(), w, h);
-        known.1 = slint::Image::from_rgba8(pixels);
+        known.1 = as_image(&made);
         let picture = known.1.clone();
         let at = self.seen.iter().position(|i| self.all[*i].path == path);
         if let Some((at, mut row)) = at.and_then(|at| Some((at, self.rows.row_data(at)?))) {
@@ -1225,6 +1243,7 @@ impl App {
         }
         self.marked = now;
         self.tell();
+        self.look_on();
     }
 
     fn tell(&self) {
@@ -1411,7 +1430,7 @@ impl App {
         json!({ "menu": menu, "window": std::process::id(), "at": self.place(), "tab": self.tab,
             "tabs": self.tabs.len(), "reading": self.reading, "items": self.seen.len(),
             "selected": names(&self.chosen()), "status": self.window.get_status().as_str(),
-            "job": job, "typing": self.writing(), "question": question, "undo": self.done.len() })
+            "job": job, "typing": self.writing(), "look": self.peeking(), "question": question, "undo": self.done.len() })
     }
 
     /// Answer a script.
@@ -1619,7 +1638,8 @@ impl App {
         let last = self.seen.len().saturating_sub(1);
         let to = match self.current {
             Some(now) => now.saturating_add_signed(by).min(last),
-            None if by < 0 => last,
+            // Without one, up starts at the bottom and down at the top.
+            None if by == FAR || by < 0 && by != -FAR => last,
             None => 0,
         };
         if !self.seen.is_empty() {
@@ -1643,7 +1663,10 @@ impl App {
             alt,
             shift,
         };
-        if let Some((_, act)) = self.keys.iter().find(|(p, _)| *p == press) {
+        // A name that is being typed can have a space in it.
+        let naming = text == " " && !self.jump.0.is_empty() && self.jump.1.is_some_and(is_soon);
+        let act = self.keys.iter().find(|(p, _)| *p == press);
+        if let Some((_, act)) = act.filter(|_| !naming) {
             let act = *act;
             self.jump.0.clear();
             self.window.set_menu_open(false);
@@ -1652,6 +1675,7 @@ impl App {
         }
         let is = |key: Key| text == char::from(key).to_string();
         let grid = self.window.get_grid();
+        let looking = self.window.get_peek_open();
         let across = if grid {
             self.window.get_across() as isize
         } else {
@@ -1665,6 +1689,8 @@ impl App {
             () if is(Key::Escape) => {
                 if self.window.get_menu_open() {
                     self.window.set_menu_open(false);
+                } else if self.window.get_peek_open() {
+                    self.stop_looking();
                 } else if self.window.get_finding() {
                     self.stop_typing();
                 } else if self.pick.is_some() && self.selected.is_empty() {
@@ -1675,12 +1701,12 @@ impl App {
             }
             () if is(Key::DownArrow) => self.step(across, shift),
             () if is(Key::UpArrow) => self.step(-across, shift),
-            () if is(Key::RightArrow) && grid => self.step(1, shift),
-            () if is(Key::LeftArrow) && grid => self.step(-1, shift),
+            () if is(Key::RightArrow) && (grid || looking) => self.step(1, shift),
+            () if is(Key::LeftArrow) && (grid || looking) => self.step(-1, shift),
             () if is(Key::PageDown) => self.step(page, shift),
             () if is(Key::PageUp) => self.step(-page, shift),
-            () if is(Key::Home) => self.step(isize::MIN / 2, shift),
-            () if is(Key::End) => self.step(isize::MAX / 2, shift),
+            () if is(Key::Home) => self.step(-FAR, shift),
+            () if is(Key::End) => self.step(FAR, shift),
             () if is(Key::Menu) => self.menu(-1, 240.0, 90.0),
             () => return self.jump_to(text),
         }
@@ -1693,8 +1719,7 @@ impl App {
         if text.is_empty() || !text.chars().all(written) {
             return false;
         }
-        let soon = |t: std::time::Instant| t.elapsed().as_millis() < 800;
-        if !self.jump.1.is_some_and(soon) {
+        if !self.jump.1.is_some_and(is_soon) {
             self.jump.0.clear();
         }
         self.jump.0.push_str(&text.to_lowercase());
@@ -1736,7 +1761,7 @@ impl App {
         } else {
             let fits = |act: &Do| match act {
                 Do::Open | Do::Cut | Do::Copy | Do::Trash | Do::Erase => some,
-                Do::Rename => chosen.len() == 1,
+                Do::Rename | Do::Look => chosen.len() == 1,
                 Do::OpenWith => some && chosen.iter().all(|s| !s.entry.folder),
                 Do::Compress => some && matches!(self.at, Location::Folder(_)),
                 Do::NewTab => chosen.len() == 1 && chosen[0].entry.folder,
@@ -1890,7 +1915,11 @@ impl App {
                 }
             }
             Do::Refresh => self.read(),
-            Do::Open => self.open(),
+            Do::Look => self.look(),
+            Do::Open => {
+                self.stop_looking();
+                self.open();
+            }
             Do::NewFolder => {
                 if let Location::Folder(at) = self.at.clone() {
                     let choices = vec![primary("ok", "Make it"), choice("", "Cancel")];
@@ -3009,7 +3038,8 @@ thread_local! {
     static MORE: RefCell<Vec<Choice>> = const { RefCell::new(Vec::new()) };
 }
 
-const ALL: [Do; 29] = [
+const ALL: [Do; 30] = [
+    Do::Look,
     Do::Columns,
     Do::OnlyHere,
     Do::NewTab,

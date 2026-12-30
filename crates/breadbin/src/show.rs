@@ -113,6 +113,7 @@ pub fn act(act: Act) -> (&'static str, &'static str, &'static str) {
         Act::Forward => ("forward", "next", "Forward"),
         Act::Up => ("up", "arrow", "Up"),
         Act::Refresh => ("refresh", "boot", "Read again"),
+        Act::Look => ("look", "search", "Quick look"),
         Act::Open => ("open", "arrow", "Open"),
         Act::NewFolder => ("new_folder", "folder", "New folder"),
         Act::Cut => ("cut", "mark", "Cut"),
