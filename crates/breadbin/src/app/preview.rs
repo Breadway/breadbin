@@ -36,7 +36,7 @@ pub fn show(motion: Option<&str>) -> Result<(), String> {
             .create(&home)
             .map_err(|e| format!("{}: {e}", home.display()))?;
         let ended = fill(&home, &config).and_then(|()| {
-            Command::new(env::current_exe()?)
+            Command::new(crate::program::current_exe()?)
                 .arg("--previewing")
                 .env("HOME", &home)
                 .env("XDG_CONFIG_HOME", home.join(".config"))

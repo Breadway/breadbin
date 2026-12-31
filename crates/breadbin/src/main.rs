@@ -8,6 +8,7 @@ mod look;
 mod peek;
 mod pick;
 mod portal;
+mod program;
 mod show;
 mod switch;
 mod talk;
