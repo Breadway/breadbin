@@ -2091,9 +2091,10 @@ impl App {
                 }
             }
         }
-        if entries.is_empty() {
-            return;
-        }
+        entries.push(Choice {
+            icon: "note".into(),
+            ..choice("about", "About breadbin")
+        });
         let most = self.config.menu.most.max(1);
         if entries.len() > most + 1 {
             let rest = entries.split_off(most);
@@ -2117,6 +2118,7 @@ impl App {
             return self.act(*act);
         }
         match id.split_once(':').unwrap_or((id, "")) {
+            ("about", _) => self.window.set_about_open(true),
             ("more", _) => {
                 let rest = MORE.with(|more| more.take());
                 self.window.set_menu(list(rest));
