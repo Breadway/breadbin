@@ -1,4 +1,4 @@
-import { ListView } from "std-widgets.slint";
+import { AboutSlint, ListView } from "std-widgets.slint";
 import { Button, Field, Glyph, Words } from "parts.slint";
 import { Curve, Motion } from "motion.slint";
 import { Theme } from "theme.slint";
@@ -444,6 +444,11 @@ component Toolbar inherits HorizontalLayout {
         label: choice.text;
         enabled: choice.enabled;
         clicked => { Act.run(choice.id); }
+    }
+    Button {
+        icon: "note";
+        label: "About";
+        clicked => { Act.run("about"); }
     }
 }
 
@@ -1592,6 +1597,7 @@ component Pane inherits Rectangle {
 }
 
 export component Files inherits Window {
+    in-out property <bool> about-open;
     in property <string> folder-title: "Files";
     in property <string> path;
     in property <[Column]> columns;
@@ -2244,6 +2250,34 @@ export component Files inherits Window {
                 if !root.preview-over: Button { text: "Next"; clicked => { Act.preview("next"); } }
                 if root.preview-over: Button { text: "Again"; primary: true; clicked => { Act.preview("again"); } }
                 Button { text: "Close"; clicked => { Act.preview("quit"); } }
+            }
+        }
+    }
+
+    if root.about-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.shade;
+        TouchArea { clicked => { root.about-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: max(12px, (parent.height - self.height) / 2);
+            width: min(parent.width - 48px, 360px);
+            height: about-column.preferred-height + 32px;
+            border-radius: Theme.radius-card;
+            background: Theme.raise;
+            border-width: Theme.border-thin;
+            border-color: Theme.line-rest;
+            TouchArea { }
+            about-column := VerticalLayout {
+                x: 16px;
+                y: 16px;
+                width: parent.width - 32px;
+                spacing: Theme.space-base;
+                Words { text: "About breadbin"; font-size: Theme.text-heading; }
+                Words { text: "File manager built with Slint."; color: Theme.mute; }
+                AboutSlint { height: 136px; }
+                Button { text: "Close"; primary: true; clicked => { root.about-open = false; } }
             }
         }
     }
