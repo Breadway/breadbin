@@ -23,7 +23,19 @@ use serde_json::{Value, json};
 const MOST: u64 = 4 << 20;
 
 /// Files about something else entirely are at about 0.5.
+/// This is the cosine cutoff used by breadsearch 0.3.x, which did not send
+/// score_kind.
 const ALIKE: f64 = 0.55;
+
+/// Common words carry no topic in a keyword query and make every file match.
+const STOP_WORDS: &str = "about above after again against all also and any are as at \
+be because been before being below between both but by can could did do does doing down \
+during each few for from further had has have having he her here hers herself him himself \
+his how i if in into is it its itself just me more most my myself no nor not now of off \
+on once only or other our ours ourselves out over own same she should so some such than \
+that the their theirs them themselves then there these they this those through to too \
+under until up very was we were what when where which while who whom why will with \
+would you your yours yourself yourselves";
 
 /// Whoever listens for events.
 static LISTENERS: Mutex<Vec<UnixStream>> = Mutex::new(Vec::new());
@@ -201,9 +213,16 @@ pub fn has_breadsearch() -> bool {
     breadsearch().is_ok()
 }
 
+#[derive(Debug)]
+struct Found {
+    hits: Vec<(PathBuf, f64)>,
+    /// breadsearch 0.4.0 fuses its keyword and semantic lists with RRF.
+    rrf: bool,
+}
+
 /// Files that breadsearch finds by what they are about, the best first, with
 /// how well each fits. It can name a file several times.
-fn hits(query: &str) -> Result<Vec<(PathBuf, f64)>, String> {
+fn hits(query: &str) -> Result<Found, String> {
     let ask = || -> io::Result<String> {
         let mut stream = breadsearch()?;
         stream.set_read_timeout(Some(Duration::from_secs(8)))?;
@@ -216,6 +235,10 @@ fn hits(query: &str) -> Result<Vec<(PathBuf, f64)>, String> {
     let reply = ask().map_err(|_| "breadsearch does not answer")?;
     let reply: Value = serde_json::from_str(&reply)
         .map_err(|_| "breadsearch gave no answer, it may be too old")?;
+    parse_hits(&reply)
+}
+
+fn parse_hits(reply: &Value) -> Result<Found, String> {
     let Some(all) = reply["hits"].as_array() else {
         let why = reply["message"].as_str().unwrap_or("it did not work");
         return Err(format!("breadsearch: {why}"));
@@ -224,26 +247,87 @@ fn hits(query: &str) -> Result<Vec<(PathBuf, f64)>, String> {
         let path = PathBuf::from(hit["path"].as_str()?);
         Some((path, hit["score"].as_f64().unwrap_or_default()))
     };
-    Ok(all.iter().filter_map(hit).collect())
+    Ok(Found {
+        hits: all.iter().filter_map(hit).collect(),
+        rrf: reply["score_kind"] == "rrf",
+    })
 }
 
 pub fn by_meaning(query: &str, below: &Path) -> Vec<PathBuf> {
-    let all = hits(query).unwrap_or_default().into_iter();
+    let all = hits(query)
+        .map(|found| found.hits)
+        .unwrap_or_default()
+        .into_iter();
     all.map(|(path, _)| path)
         .filter(|p| p.starts_with(below))
         .collect()
 }
 
+/// Topic-bearing terms for breadsearch. Its lexical side matches any term,
+/// so common words make every file in the corpus match.
+fn search_terms(text: &str) -> String {
+    let mut terms = Vec::new();
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        if word.len() < 3 {
+            continue;
+        }
+        let lower = word.to_ascii_lowercase();
+        if STOP_WORDS.split_whitespace().any(|stop| stop == lower) {
+            continue;
+        }
+        terms.push(word);
+        if terms.len() == 16 {
+            break;
+        }
+    }
+    if terms.is_empty() {
+        return text
+            .split_whitespace()
+            .take(16)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    terms.join(" ")
+}
+
+fn related_within(found: &Found, path: &Path) -> Vec<PathBuf> {
+    // RRF adds 1/(k+rank) for each list a hit appears in. In hybrid mode a
+    // single list gives at most 1/k, while appearing in both the keyword and
+    // semantic lists gives more. The queried file itself is first in both and
+    // scores 2/k, so half its score is the single-list ceiling. Require a
+    // margin above that for rounding, accepting both-list hits up to about
+    // rank 50 (61/(61+50) = 0.55).
+    let cutoff = if found.rrf {
+        found
+            .hits
+            .iter()
+            .map(|(_, score)| *score)
+            .fold(0.0, f64::max)
+            * 0.55
+    } else {
+        ALIKE
+    };
+    let mut found_paths = Vec::new();
+    for (other, score) in &found.hits {
+        let alike = if found.rrf {
+            *score > cutoff
+        } else {
+            *score >= cutoff
+        };
+        if alike && other != path && !found_paths.contains(other) {
+            found_paths.push(other.clone());
+        }
+    }
+    found_paths
+}
+
 /// Files that are about the same as this one.
 pub fn related(path: &Path) -> Result<Vec<PathBuf>, String> {
     let text = crate::peek::words(path).ok_or("There is no text in it to compare")?;
-    let mut found = Vec::new();
-    for (other, score) in hits(&text)? {
-        if score >= ALIKE && other != path && !found.contains(&other) {
-            found.push(other);
-        }
-    }
-    Ok(found)
+    let query = search_terms(&text);
+    let found = hits(&query)?;
+    Ok(related_within(&found, path))
 }
 
 /// Answer something that is asked on another thread.
@@ -251,4 +335,63 @@ pub fn reply_to(work: impl FnOnce(std::sync::mpsc::Sender<Value>)) -> Receiver<V
     let (to, from) = channel();
     work(to);
     from
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rrf_needs_both_lists() {
+        let reply = json!({
+            "type": "hits",
+            "mode": "hybrid",
+            "score_kind": "rrf",
+            "hits": [
+                {"path": "/notes/tomatoes.md", "score": 0.03278688},
+                {"path": "/notes/basil.md", "score": 0.03225806},
+                {"path": "/notes/soil.md", "score": 0.03174603},
+                {"path": "/notes/chess.md", "score": 0.015625},
+                {"path": "/notes/quantum.md", "score": 0.01639344262295082}
+            ]
+        });
+        let found = parse_hits(&reply).unwrap();
+        assert!(found.rrf);
+        assert_eq!(
+            related_within(&found, Path::new("/notes/tomatoes.md")),
+            vec![
+                PathBuf::from("/notes/basil.md"),
+                PathBuf::from("/notes/soil.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn old_cosine_keeps_the_threshold() {
+        let reply = json!({
+            "type": "hits",
+            "hits": [
+                {"path": "/notes/tomatoes.md", "score": 0.99},
+                {"path": "/notes/basil.md", "score": 0.72},
+                {"path": "/notes/edge.md", "score": 0.55},
+                {"path": "/notes/chess.md", "score": 0.54}
+            ]
+        });
+        let found = parse_hits(&reply).unwrap();
+        assert!(!found.rrf);
+        assert_eq!(
+            related_within(&found, Path::new("/notes/tomatoes.md")),
+            vec![
+                PathBuf::from("/notes/basil.md"),
+                PathBuf::from("/notes/edge.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn query_skips_common_words() {
+        let text = "The tomatoes are in the garden and the basil is also in the garden.";
+        assert_eq!(search_terms(text), "tomatoes garden basil garden");
+        assert_eq!(search_terms("in and of the"), "in and of the");
+    }
 }
