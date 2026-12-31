@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     os::unix::ffi::OsStringExt,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex, PoisonError},
     thread,
 };
@@ -136,17 +136,29 @@ impl Request {
 struct Chooser;
 
 async fn choose(server: &ObjectServer, handle: OwnedObjectPath, pick: Pick) -> (u32, Results) {
-    let start = || -> std::io::Result<(Shared, _)> {
-        let mut child = Command::new(std::env::current_exe()?)
+    let start = || -> std::io::Result<(Shared, ChildStdout)> {
+        let mut child = Command::new(crate::program::current_exe()?)
             .arg("--pick")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        if let Some(mut to) = child.stdin.take() {
-            to.write_all(&serde_json::to_vec(&pick)?)?;
+        let setup = (|| -> std::io::Result<ChildStdout> {
+            if let Some(mut to) = child.stdin.take() {
+                to.write_all(&serde_json::to_vec(&pick)?)?;
+            }
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        })();
+        match setup {
+            Ok(from) => Ok((Arc::new(Mutex::new(child)), from)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
         }
-        let from = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        Ok((Arc::new(Mutex::new(child)), from))
     };
     let (child, mut from) = match start() {
         Ok(started) => started,
