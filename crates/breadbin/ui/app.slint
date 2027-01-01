@@ -297,7 +297,7 @@ component Line inherits Rectangle {
     }
 }
 
-component Tile inherits Rectangle {
+component FileTile inherits Rectangle {
     in property <bool> right;
     in property <Row> file;
     in property <int> index;
@@ -1246,7 +1246,7 @@ component Hints inherits Rectangle {
     }
 }
 
-component Menu inherits Rectangle {
+component FileMenu inherits Rectangle {
     in property <[Choice]> choices;
     in property <length> at-x;
     in property <length> at-y;
@@ -1484,7 +1484,7 @@ component Pane inherits Rectangle {
                 come: root.stays;
                 file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
             }
-            for old in root.stays > 0 && root.before-grid ? root.before : []: Tile {
+            for old in root.stays > 0 && root.before-grid ? root.before : []: FileTile {
  right: root.right;
                 x: root.cross(old.index) + 3px - (1 - root.stays) * root.enter-x * 2;
                 y: floor(old.index / root.across) * root.tile-height + root.before-y + 3px - (1 - root.stays) * root.enter-y;
@@ -1502,7 +1502,7 @@ component Pane inherits Rectangle {
                 come: 1 - root.settled;
                 file: old.row; index: -1; columns: root.columns; fixed: root.fixed;
             }
-            for old in root.settled < 1 && root.grid ? root.gone : []: Tile {
+            for old in root.settled < 1 && root.grid ? root.gone : []: FileTile {
  right: root.right;
                 x: root.cross(old.index) + 3px;
                 y: floor(old.index / root.across) * root.tile-height + tiles.content-y + 3px;
@@ -1552,7 +1552,7 @@ component Pane inherits Rectangle {
                 y: (1 - root.entered) * root.enter-y;
                 for line in root.grid ? ceil(root.rows.length / root.across) : 0: Rectangle {
                     height: root.tile-height;
-                    for column in min(root.across, root.rows.length - line * root.across): Tile {
+                    for column in min(root.across, root.rows.length - line * root.across): FileTile {
  right: root.right;
                         property <float> entry: root.entered >= 1 ? 1 : root.come((line + tiles.content-y / root.tile-height) * 3 + column);
                         property <bool> moves: root.settled != 1 && self.file.was >= 0;
@@ -2175,12 +2175,12 @@ export component Files inherits Window {
         chosen: root.hint;
     }
 
-    if menu-open: Menu {
+    if menu-open: FileMenu {
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
         left => { root.menu-open = false; }
     }
     // Once more as it leaves, when it can no longer be used.
-    if !menu-open && menu-shown > 0: Menu {
+    if !menu-open && menu-shown > 0: FileMenu {
         still: true;
         shown: root.menu-shown; choices: root.menu; at-x: root.menu-x; at-y: root.menu-y;
     }
