@@ -2,9 +2,11 @@
 //! describes it.
 
 use std::{
+    cell::Cell,
     env,
     fs::{self, File},
     io::{BufReader, BufWriter},
+    panic::{UnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex, PoisonError},
@@ -23,6 +25,23 @@ type Waiting = Arc<(Mutex<Vec<(PathBuf, u64)>>, Condvar)>;
 
 pub struct Thumbs {
     waiting: Waiting,
+}
+
+thread_local! {
+    static TRYING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is in [`attempt`], where a panic is not a crash.
+pub fn is_trying() -> bool {
+    TRYING.get()
+}
+
+/// Run something that a broken file may make panic.
+pub fn attempt<T>(work: impl FnOnce() -> Option<T> + UnwindSafe) -> Option<T> {
+    TRYING.set(true);
+    let made = catch_unwind(work);
+    TRYING.set(false);
+    made.ok().flatten()
 }
 
 pub fn can(ending: &str) -> bool {
@@ -70,8 +89,8 @@ impl Thumbs {
                         }
                     };
                     // A broken picture must not end this for all others.
-                    let made = std::panic::catch_unwind(|| thumb(&path, changed));
-                    tell(path, made.ok().flatten());
+                    let made = attempt(|| thumb(&path, changed));
+                    tell(path, made);
                 }
             });
         }
@@ -224,4 +243,16 @@ fn keep(picture: &RgbaImage, folder: &Path, name: &str, uri: &str, changed: u64)
         disk::discard(&part);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_ends_only_the_attempt() {
+        assert_eq!(attempt(|| Some(is_trying())), Some(true));
+        assert_eq!(attempt::<()>(|| panic!("broken")), None);
+        assert!(!is_trying());
+    }
 }

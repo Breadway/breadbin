@@ -8,6 +8,7 @@ mod look;
 mod peek;
 mod pick;
 mod portal;
+mod program;
 mod show;
 mod switch;
 mod talk;
@@ -24,7 +25,28 @@ const USAGE: &str = "Usage:
   breadbin --preview [MOTION]           show every animation, on made-up files
 See the README for requests, such as {\"request\":\"state\"}.";
 
+/// Let breadd know of a panic, so that the user can report it. The message stays
+/// out of it, since it can quote what the user has open.
+fn report_panics() {
+    use bread_utils::bug::panic::{Config, configure};
+    configure(Config {
+        app: "bin".into(),
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+        socket: bread_shared::resolve_socket_path(),
+        include_message: false,
+    });
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if thumbs::is_trying() {
+            eprintln!("breadbin: {info}");
+        } else {
+            report(info);
+        }
+    }));
+}
+
 fn main() {
+    report_panics();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let text: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
     let words: Vec<&str> = text.iter().map(AsRef::as_ref).collect();

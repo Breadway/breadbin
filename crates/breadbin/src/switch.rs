@@ -137,7 +137,7 @@ pub fn set(on: bool) -> io::Result<()> {
     let places = Places::new()?;
     if on {
         // Its files first, so that it is never chosen without being there.
-        let program = env::current_exe()?;
+        let program = crate::program::current_exe()?;
         let program = program
             .to_str()
             .filter(|p| !p.contains([' ', '"', '\'', '\\']));

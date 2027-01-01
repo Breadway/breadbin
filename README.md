@@ -286,3 +286,11 @@ cargo test --workspace
 scripts/test-disks.sh   # small disks in memory, only seen by the test
 KNEAD_REPO=../knead scripts/test-window.sh   # real keys, in a hidden session
 ```
+
+## License
+
+The source code in this repository is licensed under the MIT License; see
+[LICENSE](LICENSE).
+
+Third-party components and their licences are listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).
