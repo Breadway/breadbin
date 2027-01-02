@@ -26,6 +26,7 @@ use breadbin_core::{
     rename,
 };
 use chrono::Local;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel,
@@ -82,7 +83,7 @@ fn later(work: impl FnOnce(&mut App) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with(work));
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Location {
     Folder(PathBuf),
     /// What was found below a folder.
@@ -104,12 +105,19 @@ impl Location {
 }
 
 /// A tab that is not shown now.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Tab {
     at: Location,
     back: Vec<Location>,
     forward: Vec<Location>,
     current: Option<OsString>,
+}
+
+/// The tabs and places kept for crash recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Session {
+    tabs: Vec<Tab>,
+    tab: usize,
 }
 
 /// How the sidebar and history name the trash.
@@ -236,6 +244,8 @@ struct App {
     pick: Option<Pick>,
     /// Dropped, while the menu asks what to do with it.
     dropped: Option<(Vec<PathBuf>, PathBuf)>,
+    /// False for a picker or the animation preview.
+    keep_session: bool,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -246,6 +256,56 @@ fn config_path() -> Option<PathBuf> {
     };
     let base = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
     Some(base.join("breadbin/config.toml"))
+}
+
+fn resumed() -> bool {
+    env::var_os("KNEAD_RESUME").is_some_and(|value| value == "1")
+}
+
+fn session_path() -> Option<PathBuf> {
+    let absolute = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base =
+        absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(base.join("breadbin/session.json"))
+}
+
+/// A saved session is usable only if it has a tab and a position that fits.
+fn usable_session(mut session: Session) -> Option<Session> {
+    session
+        .tabs
+        .retain(|tab| !matches!(&tab.at, Location::Folder(path) if path.as_os_str().is_empty()));
+    if session.tabs.is_empty() {
+        return None;
+    }
+    session.tab = session.tab.min(session.tabs.len() - 1);
+    Some(session)
+}
+
+fn load_session() -> Option<Session> {
+    let text = fs::read_to_string(session_path()?).ok()?;
+    let session: Session = serde_json::from_str(&text).ok()?;
+    usable_session(session)
+}
+
+fn write_session(session: &Session) -> io::Result<()> {
+    let path = session_path().ok_or(io::ErrorKind::NotFound)?;
+    let parent = path.parent().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(parent)?;
+    let bytes = serde_json::to_vec(session).map_err(io::Error::other)?;
+    if fs::read(&path).is_ok_and(|had| had == bytes) {
+        return Ok(());
+    }
+    let temporary = parent.join(format!("session-{}.tmp", std::process::id()));
+    fs::write(&temporary, bytes)?;
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn list<T: Clone + 'static>(all: Vec<T>) -> ModelRc<T> {
@@ -418,6 +478,8 @@ pub fn run(
     if preview {
         talk::be_quiet();
     }
+    let keep_session = pick.is_none() && !preview;
+    let saved_session = (keep_session && resumed()).then(load_session).flatten();
     let id = if pick.is_some() {
         "breadbin-picker"
     } else {
@@ -493,6 +555,7 @@ pub fn run(
         touching: false,
         pick,
         dropped: None,
+        keep_session,
         thumbs: Thumbs::new(|path, made| {
             // Made into a picture for the window there, since that is not shared.
             later(move |app| {
@@ -544,8 +607,10 @@ pub fn run(
     app.read_config();
     app.dress();
     app.fill_pick(true);
-    // A file opens the folder it is in.
-    if start.is_dir() || !start.exists() {
+    if let Some(session) = saved_session {
+        app.restore_session(session);
+    } else if start.is_dir() || !start.exists() {
+        // A file opens the folder it is in.
         app.go(Location::Folder(start), false);
     } else {
         app.wanted = start.file_name().map(Into::into);
@@ -1101,6 +1166,7 @@ impl App {
         if moved && self.pick.is_none() {
             talk::tell("opened", self.place());
         }
+        self.save_session();
     }
 
     /// Say where this is.
@@ -1493,6 +1559,39 @@ impl App {
 
     // Tabs
 
+    /// Bring back the tabs, places and history saved before a crash.
+    fn restore_session(&mut self, session: Session) {
+        self.tabs = session.tabs;
+        self.tab = session.tab.min(self.tabs.len() - 1);
+        let tab = self.tabs[self.tab].clone();
+        self.back = tab.back;
+        self.forward = tab.forward;
+        self.wanted = tab.current;
+        self.turn = 0;
+        self.go(tab.at, false);
+    }
+
+    fn save_session(&self) {
+        if !self.keep_session {
+            return;
+        }
+        let mut tabs = self.tabs.clone();
+        if let Some(tab) = tabs.get_mut(self.tab) {
+            let mut now = self.as_tab();
+            if now.current.is_none() {
+                now.current = self.wanted.clone();
+            }
+            *tab = now;
+        }
+        let session = Session {
+            tabs,
+            tab: self.tab,
+        };
+        if let Err(error) = write_session(&session) {
+            eprintln!("breadbin: could not save the session: {error}");
+        }
+    }
+
     fn as_tab(&self) -> Tab {
         Tab {
             at: self.at.clone(),
@@ -1567,8 +1666,8 @@ impl App {
         (self.back, self.forward) = (tab.back, tab.forward);
         // Read again even if it is the same folder.
         self.turn = 0;
-        self.go(tab.at, false);
         self.wanted = tab.current;
+        self.go(tab.at, false);
         self.window.invoke_take_keys();
     }
 
@@ -1589,6 +1688,7 @@ impl App {
         } else {
             self.tab -= usize::from(n < self.tab);
             self.fill_tabs();
+            self.save_session();
         }
     }
 
@@ -1867,6 +1967,7 @@ impl App {
         }
         self.current = Some(index);
         self.mark();
+        self.save_session();
         let name = self.get(index).filter(|s| !s.entry.folder);
         let name = name.map(|s| s.entry.name.to_string_lossy().into_owned());
         if let (true, Some(name)) = (self.window.get_saving(), name) {
@@ -3606,3 +3707,62 @@ const ALL: [Do; 45] = [
     Do::Terminal,
     Do::CopyPath,
 ];
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    fn tab(at: Location, back: Vec<Location>) -> Tab {
+        Tab {
+            at,
+            back,
+            forward: Vec::new(),
+            current: Some("note.txt".into()),
+        }
+    }
+
+    #[test]
+    fn a_session_keeps_tabs_places_and_history() {
+        let session = Session {
+            tabs: vec![
+                tab(
+                    Location::Folder("/home/me/Notes".into()),
+                    vec![Location::Folder("/home/me".into())],
+                ),
+                tab(Location::Trash, Vec::new()),
+                tab(
+                    Location::Found("/home/me".into(), "note".into()),
+                    Vec::new(),
+                ),
+                tab(Location::Like("/home/me/note.txt".into()), Vec::new()),
+            ],
+            tab: 2,
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        let back: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, session);
+        assert_eq!(usable_session(back), Some(session));
+    }
+
+    #[test]
+    fn a_session_needs_a_tab_and_a_place_that_fits() {
+        assert_eq!(
+            usable_session(Session {
+                tabs: Vec::new(),
+                tab: 0,
+            }),
+            None
+        );
+        let empty_folder = Session {
+            tabs: vec![tab(Location::Folder(PathBuf::new()), Vec::new())],
+            tab: 0,
+        };
+        assert_eq!(usable_session(empty_folder), None);
+        let kept = usable_session(Session {
+            tabs: vec![tab(Location::Trash, Vec::new())],
+            tab: 9,
+        })
+        .unwrap();
+        assert_eq!(kept.tab, 0);
+    }
+}
